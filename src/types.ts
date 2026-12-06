@@ -1,0 +1,65 @@
+export interface CloudTrailRecord {
+  eventID: string;
+  eventTime: string;
+  eventSource: string;
+  eventName: string;
+  awsRegion?: string;
+  recipientAccountId?: string;
+  readOnly?: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+  userIdentity?: {
+    type?: string;
+    arn?: string;
+    principalId?: string;
+    sessionContext?: { sessionIssuer?: { arn?: string; userName?: string } };
+  };
+  requestParameters?: unknown;
+  responseElements?: unknown;
+}
+
+export interface EffectSpec {
+  /** IAM-style action, must exist in the catalog (e.g. "s3:CreateBucket"). */
+  action: string;
+  /** ARN glob patterns this effect may touch. */
+  resources: string[];
+  /** Maximum number of successful calls. Omitted = unlimited. */
+  maxCount?: number;
+}
+
+export interface Contract {
+  schema: "zylorx/v1";
+  id: string;
+  createdAt: string;
+  notBefore: string;
+  expiresAt: string;
+  requester: { id: string; kind: "human" | "pipeline" | "agent" };
+  target: { accountId: string; region: string; roleArn: string };
+  intent: string;
+  effects: EffectSpec[];
+  source?: { type: "terraform-plan"; planSha256: string; repo?: string; commit?: string };
+}
+
+export interface ContractSignature {
+  keyId: string;
+  role: "requester" | "approver";
+  signedAt: string;
+  signature: string;
+}
+
+export interface SignedContract {
+  contract: Contract;
+  /** sha256 of the canonical contract. */
+  contractHash: string;
+  signatures: ContractSignature[];
+}
+
+export interface TrustedKey {
+  keyId: string;
+  role: "requester" | "approver" | "broker" | "evidence";
+  publicKeyPem: string;
+}
+
+export interface TrustStore {
+  keys: TrustedKey[];
+}

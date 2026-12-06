@@ -1,0 +1,130 @@
+import { randomUUID } from "node:crypto";
+import { canonicalize } from "./canonical.js";
+import { lookupAction } from "./catalog.js";
+import { sha256Hex, signPayload, verifyPayload, type KeyFile } from "./crypto.js";
+import type { Contract, ContractSignature, EffectSpec, SignedContract, TrustStore } from "./types.js";
+
+export const MAX_LIFETIME_MS = 24 * 60 * 60 * 1000;
+
+export interface NewContractInput {
+  requester: Contract["requester"];
+  target: Contract["target"];
+  intent: string;
+  effects: EffectSpec[];
+  ttlMinutes?: number;
+  now?: Date;
+  source?: Contract["source"];
+}
+
+export function newContract(input: NewContractInput): Contract {
+  const now = input.now ?? new Date();
+  const ttl = (input.ttlMinutes ?? 60) * 60_000;
+  return {
+    schema: "zylorx/v1",
+    id: randomUUID(),
+    createdAt: now.toISOString(),
+    notBefore: now.toISOString(),
+    expiresAt: new Date(now.getTime() + ttl).toISOString(),
+    requester: input.requester,
+    target: input.target,
+    intent: input.intent,
+    effects: input.effects,
+    ...(input.source ? { source: input.source } : {}),
+  };
+}
+
+export const hashContract = (c: Contract): string => sha256Hex(canonicalize(c));
+
+/** The exact bytes a signer commits to: which contract, in which role, when. */
+const sigPayload = (contractHash: string, role: ContractSignature["role"], signedAt: string) => ({ contractHash, role, signedAt });
+
+export function signContract(
+  input: Contract | SignedContract,
+  key: KeyFile,
+  role: ContractSignature["role"],
+  now: Date = new Date(),
+): SignedContract {
+  const base: SignedContract =
+    "contract" in input ? structuredClone(input) : { contract: input, contractHash: hashContract(input), signatures: [] };
+  if (base.contractHash !== hashContract(base.contract)) throw new Error("contractHash does not match contract");
+  const signedAt = now.toISOString();
+  const signature = signPayload(key.privateKeyPem, "contract-signature", sigPayload(base.contractHash, role, signedAt));
+  base.signatures = base.signatures.filter((s) => !(s.keyId === key.keyId && s.role === role));
+  base.signatures.push({ keyId: key.keyId, role, signedAt, signature });
+  return base;
+}
+
+/** Structural and safety checks on the effect list, independent of signatures. */
+export function validateEffects(effects: EffectSpec[]): string[] {
+  const errors: string[] = [];
+  if (!Array.isArray(effects) || effects.length === 0) return ["contract has no effects"];
+  for (const [i, e] of effects.entries()) {
+    const where = `effects[${i}] (${e.action})`;
+    if (!lookupAction(e.action)) errors.push(`${where}: action is not in the CloudTrail catalog, so it could not be reconciled`);
+    if (!Array.isArray(e.resources) || e.resources.length === 0) errors.push(`${where}: no resources listed`);
+    for (const r of e.resources ?? []) {
+      if (r === "*" || r === "arn:*" || /^arn:[^:]*:\*$/.test(r)) errors.push(`${where}: resource "${r}" is over-broad`);
+      else if (!r.startsWith("arn:")) errors.push(`${where}: resource "${r}" is not an ARN pattern`);
+    }
+    if (e.maxCount !== undefined && (!Number.isInteger(e.maxCount) || e.maxCount < 1)) errors.push(`${where}: maxCount must be a positive integer`);
+  }
+  return errors;
+}
+
+export interface VerifyOptions {
+  now?: Date;
+  /** Skip the time-window check (used when reconciling after expiry). */
+  ignoreWindow?: boolean;
+}
+
+export interface VerifyResult {
+  ok: boolean;
+  errors: string[];
+  approverKeyIds: string[];
+  requesterKeyIds: string[];
+}
+
+export function verifyContract(signed: SignedContract, trust: TrustStore, opts: VerifyOptions = {}): VerifyResult {
+  const errors: string[] = [];
+  const c = signed.contract;
+  const now = opts.now ?? new Date();
+
+  if (c.schema !== "zylorx/v1") errors.push(`unsupported schema "${c.schema}"`);
+  if (signed.contractHash !== hashContract(c)) errors.push("contractHash does not match the canonical contract (tampered)");
+  errors.push(...validateEffects(c.effects));
+
+  const nb = Date.parse(c.notBefore);
+  const exp = Date.parse(c.expiresAt);
+  if (Number.isNaN(nb) || Number.isNaN(exp)) errors.push("invalid notBefore/expiresAt");
+  else {
+    if (exp <= nb) errors.push("expiresAt must be after notBefore");
+    if (exp - nb > MAX_LIFETIME_MS) errors.push("contract lifetime exceeds 24h");
+    if (!opts.ignoreWindow) {
+      if (now.getTime() < nb) errors.push("contract is not yet valid");
+      if (now.getTime() >= exp) errors.push("contract has expired");
+    }
+  }
+
+  const approverKeyIds: string[] = [];
+  const requesterKeyIds: string[] = [];
+  for (const s of signed.signatures) {
+    const key = trust.keys.find((k) => k.keyId === s.keyId && k.role === s.role);
+    if (!key) continue; // not a trusted key for that role: it simply does not count
+    const ok = verifyPayload(key.publicKeyPem, "contract-signature", sigPayload(signed.contractHash, s.role, s.signedAt), s.signature);
+    if (!ok) {
+      errors.push(`signature by ${s.keyId.slice(0, 12)} (${s.role}) is invalid`);
+      continue;
+    }
+    (s.role === "approver" ? approverKeyIds : requesterKeyIds).push(s.keyId);
+  }
+  if (approverKeyIds.length === 0) errors.push("no valid signature from a trusted approver");
+  const overlap = approverKeyIds.filter((k) => requesterKeyIds.includes(k));
+  if (overlap.length > 0 && approverKeyIds.every((k) => overlap.includes(k))) {
+    errors.push("approver key is the same as the requester key (separation of duties)");
+  }
+  return { ok: errors.length === 0, errors, approverKeyIds, requesterKeyIds };
+}
+
+/** Deterministic STS role session name, so CloudTrail events trace back to the contract. */
+export const SESSION_PREFIX = "ec-";
+export const sessionNameFor = (contractHash: string): string => `${SESSION_PREFIX}${contractHash.slice(0, 32)}`;

@@ -1,0 +1,169 @@
+/**
+ * Terraform plan -> draft contract.
+ *
+ * Input is the JSON from `terraform show -json tfplan`. Each planned create/update/delete
+ * of a supported resource type is translated into the catalog actions Terraform will call.
+ * Resource types or operations we cannot translate are reported as `unsupported`, because a
+ * contract that silently omits them would make the real apply look like a violation.
+ */
+import { newContract } from "./contract.js";
+import type { Contract, EffectSpec } from "./types.js";
+
+interface TfChange {
+  address: string;
+  type: string;
+  mode?: string;
+  change: { actions: string[]; before?: Record<string, any> | null; after?: Record<string, any> | null; after_unknown?: Record<string, any> | null };
+}
+export interface TfPlan {
+  resource_changes?: TfChange[];
+}
+
+export interface PlanOptions {
+  accountId: string;
+  region: string;
+  roleArn: string;
+  requester: Contract["requester"];
+  intent: string;
+  ttlMinutes?: number;
+  planSha256: string;
+  repo?: string;
+  commit?: string;
+  now?: Date;
+}
+
+export interface PlanResult {
+  contract: Contract;
+  /** Planned changes we could not express as catalog actions. The contract does NOT cover these. */
+  unsupported: { address: string; type: string; operation: string }[];
+  /** Addresses whose resource ids are unknown until apply, so a type-wide wildcard was used. */
+  broad: string[];
+}
+
+type Op = "create" | "update" | "delete";
+interface Ctx {
+  before: Record<string, any>;
+  after: Record<string, any>;
+  unknown: Record<string, any>;
+  region: string;
+  account: string;
+}
+interface Mapped {
+  action: string;
+  resource: string;
+  broad?: boolean;
+}
+
+/** Use the planned value if it is known now, else fall back to a wildcard. */
+function known(value: unknown, isUnknown: unknown, build: (v: string) => string, wild: string): { resource: string; broad: boolean } {
+  if (typeof value === "string" && value && !isUnknown) return { resource: build(value), broad: false };
+  return { resource: wild, broad: true };
+}
+const one = (action: string, r: { resource: string; broad: boolean }): Mapped[] => [{ action, resource: r.resource, broad: r.broad }];
+
+const bucket = (c: Ctx, side: "before" | "after") =>
+  known(c[side].bucket, side === "after" && c.unknown.bucket, (v) => `arn:aws:s3:::${v}`, "arn:aws:s3:::*");
+const role = (c: Ctx, field = "role") =>
+  known(c.after[field], c.unknown[field], (v) => `arn:aws:iam::${c.account}:role/${v}`, `arn:aws:iam::${c.account}:role/*`);
+const sgId = (c: Ctx) =>
+  known(c.after.security_group_id, c.unknown.security_group_id, (v) => `arn:aws:ec2:${c.region}:${c.account}:security-group/${v}`, `arn:aws:ec2:${c.region}:${c.account}:security-group/*`);
+
+type Rule = Partial<Record<Op, (c: Ctx) => Mapped[]>>;
+const RULES: Record<string, Rule> = {
+  aws_s3_bucket: {
+    create: (c) => one("s3:CreateBucket", known(c.after.bucket, c.unknown.bucket, (v) => `arn:aws:s3:::${v}`, "arn:aws:s3:::*")),
+    delete: (c) => one("s3:DeleteBucket", bucket(c, "before")),
+  },
+  aws_s3_bucket_policy: {
+    create: (c) => one("s3:PutBucketPolicy", bucket(c, "after")),
+    update: (c) => one("s3:PutBucketPolicy", bucket(c, "after")),
+  },
+  aws_s3_bucket_public_access_block: {
+    create: (c) => one("s3:PutBucketPublicAccessBlock", bucket(c, "after")),
+    update: (c) => one("s3:PutBucketPublicAccessBlock", bucket(c, "after")),
+  },
+  aws_instance: {
+    create: (c) => one("ec2:RunInstances", { resource: `arn:aws:ec2:${c.region}:${c.account}:instance/*`, broad: true }),
+    delete: (c) => one("ec2:TerminateInstances", known(c.before.id, false, (v) => `arn:aws:ec2:${c.region}:${c.account}:instance/${v}`, `arn:aws:ec2:${c.region}:${c.account}:instance/*`)),
+  },
+  aws_security_group: {
+    create: (c) => one("ec2:CreateSecurityGroup", { resource: `arn:aws:ec2:${c.region}:${c.account}:security-group/*`, broad: true }),
+  },
+  aws_vpc_security_group_ingress_rule: { create: (c) => one("ec2:AuthorizeSecurityGroupIngress", sgId(c)) },
+  aws_security_group_rule: {
+    create: (c) => (c.after.type === "ingress" ? one("ec2:AuthorizeSecurityGroupIngress", sgId(c)) : []),
+  },
+  aws_iam_role: {
+    create: (c) => one("iam:CreateRole", known(c.after.name, c.unknown.name, (v) => `arn:aws:iam::${c.account}:role/${v}`, `arn:aws:iam::${c.account}:role/*`)),
+  },
+  aws_iam_role_policy_attachment: { create: (c) => one("iam:AttachRolePolicy", role(c)) },
+  aws_iam_role_policy: {
+    create: (c) => one("iam:PutRolePolicy", role(c)),
+    update: (c) => one("iam:PutRolePolicy", role(c)),
+  },
+  aws_lambda_function: {
+    update: (c) =>
+      one("lambda:UpdateFunctionCode", known(c.after.function_name, c.unknown.function_name, (v) => `arn:aws:lambda:${c.region}:${c.account}:function:${v}`, `arn:aws:lambda:${c.region}:${c.account}:function:*`)),
+  },
+  aws_db_instance: {
+    delete: (c) => one("rds:DeleteDBInstance", known(c.before.identifier, false, (v) => `arn:aws:rds:${c.region}:${c.account}:db:${v}`, `arn:aws:rds:${c.region}:${c.account}:db:*`)),
+  },
+  aws_kms_key: {
+    delete: (c) => one("kms:ScheduleKeyDeletion", known(c.before.key_id ?? c.before.id, false, (v) => `arn:aws:kms:${c.region}:${c.account}:key/${v}`, `arn:aws:kms:${c.region}:${c.account}:key/*`)),
+  },
+  aws_dynamodb_table: {
+    delete: (c) => one("dynamodb:DeleteTable", known(c.before.name ?? c.before.id, false, (v) => `arn:aws:dynamodb:${c.region}:${c.account}:table/${v}`, `arn:aws:dynamodb:${c.region}:${c.account}:table/*`)),
+  },
+};
+
+export function contractFromPlan(plan: TfPlan, opts: PlanOptions): PlanResult {
+  const byAction = new Map<string, { resources: Set<string>; count: number }>();
+  const unsupported: PlanResult["unsupported"] = [];
+  const broad = new Set<string>();
+
+  for (const rc of plan.resource_changes ?? []) {
+    if (rc.mode && rc.mode !== "managed") continue;
+    const ops = rc.change.actions.filter((a): a is Op => a === "create" || a === "update" || a === "delete");
+    for (const op of ops) {
+      const ctx: Ctx = {
+        before: rc.change.before ?? {},
+        after: rc.change.after ?? {},
+        unknown: rc.change.after_unknown ?? {},
+        region: opts.region,
+        account: opts.accountId,
+      };
+      const mapper = RULES[rc.type]?.[op];
+      if (!mapper) {
+        unsupported.push({ address: rc.address, type: rc.type, operation: op });
+        continue;
+      }
+      for (const m of mapper(ctx)) {
+        const slot = byAction.get(m.action) ?? { resources: new Set<string>(), count: 0 };
+        slot.resources.add(m.resource);
+        slot.count++;
+        byAction.set(m.action, slot);
+        if (m.broad) broad.add(rc.address);
+      }
+    }
+  }
+
+  const effects: EffectSpec[] = [...byAction.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([action, v]) => ({ action, resources: [...v.resources].sort(), maxCount: v.count }));
+
+  const contract = newContract({
+    requester: opts.requester,
+    target: { accountId: opts.accountId, region: opts.region, roleArn: opts.roleArn },
+    intent: opts.intent,
+    effects,
+    ...(opts.ttlMinutes !== undefined ? { ttlMinutes: opts.ttlMinutes } : {}),
+    ...(opts.now ? { now: opts.now } : {}),
+    source: {
+      type: "terraform-plan",
+      planSha256: opts.planSha256,
+      ...(opts.repo ? { repo: opts.repo } : {}),
+      ...(opts.commit ? { commit: opts.commit } : {}),
+    },
+  });
+  return { contract, unsupported, broad: [...broad] };
+}

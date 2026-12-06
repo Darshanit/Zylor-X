@@ -1,28 +1,90 @@
-# Effect Contract MVP — Minimal Spike
+# Zylor-X
 
-First implementation slice only:
-- contract types
-- RFC 8785 canonicalization + SHA-256
-- Ed25519 signing/verification with domain separation
-- verifier checks
-- fail-closed broker
-- atomic single-use nonce abstraction
-- A01 IAM escalation classifier
-- strict JSON parsing and envelope shape validation
-- Effect Catalog v0.1: CloudTrail -> effects -> classification (docs/EFFECT_CATALOG.md)
-- A44 live experiment scripts (experiments/a44, run in a sandbox AWS account)
+Security platform for production cloud changes. Developers, CI/CD pipelines and AI coding agents change
+production with valid credentials, so every single call looks legitimate. Existing tools check *who* is
+calling or whether a *plan* is compliant. This checks whether **what actually happened matches what was approved**.
 
-Not yet included: AWS STS, GitHub OIDC, Terraform parser, CloudTrail/EventBridge, EKS audit, persistent storage, break-glass, reconciler, A04 live test, A44 live test.
-
-## Status
-See docs/REVIEW_NOTES.md for fixes applied and open items.
-
-## Run
-
-```bash
-npm install
-npm test
-npm run build
+```
+ terraform plan ─► draft contract ─► requester signs ─► human approver signs
+                                                              │
+                                  broker verifies, then STS AssumeRole with a session
+                                  policy = exactly the contract's effects, 15 min, ec-<hash> session name
+                                                              │
+                                                  apply runs with those credentials
+                                                              │
+        CloudTrail ─► reconciler ─► clean | unattested | attempted-denied | orphaned
+                                                              │
+                                        signed, hash-chained evidence log
 ```
 
-Use a dedicated sandbox AWS account for the live spike. Never run the scenarios against production.
+## What is in the box
+
+| Piece | File | Notes |
+|---|---|---|
+| RFC 8785 canonicalization | `src/canonical.ts` | Used for every hash and signature |
+| Ed25519 signing | `src/crypto.ts` | Node `crypto`, domain-separated per purpose |
+| Contract format, sign, verify | `src/contract.ts` | Separation of duties, 24h max lifetime, rejects over-broad or uncatalogued effects |
+| 15-API CloudTrail catalog | `src/catalog.ts` | IAM action ↔ CloudTrail event ↔ resource ARN extraction |
+| Broker | `src/broker.ts` | Verifies, builds the session policy, calls STS (injectable for tests) |
+| Terraform plan generator | `src/terraform.ts` | `terraform show -json` → draft contract; reports what it cannot cover |
+| Reconciler | `src/reconciler.ts` | Classifies CloudTrail events against the contract |
+| Evidence log | `src/evidence.ts` | Signed, hash-chained JSONL; detects edit, delete, reorder, truncate |
+| CLI | `src/cli.ts` | `keygen trust-init plan sign verify issue reconcile evidence-verify` |
+| AWS adapters | `src/aws.ts` | STS AssumeRole, CloudTrail LookupEvents |
+| Terraform for the AWS side | `infra/terraform` | Broker role (GitHub OIDC), target role, optional trail |
+| GitHub Actions | `.github/workflows` | CI, plan-and-draft, approved apply-and-reconcile |
+| Live AWS experiment | `experiments/live-aws/run.ts` | Real STS + S3 + CloudTrail, classifies 4 scenarios |
+
+The 15 cataloged APIs: `s3:{CreateBucket,DeleteBucket,PutBucketPolicy,PutBucketPublicAccessBlock}`,
+`ec2:{RunInstances,TerminateInstances,CreateSecurityGroup,AuthorizeSecurityGroupIngress}`,
+`iam:{CreateRole,AttachRolePolicy,PutRolePolicy}`, `lambda:UpdateFunctionCode`, `rds:DeleteDBInstance`,
+`kms:ScheduleKeyDeletion`, `dynamodb:DeleteTable`.
+
+## Finding types
+
+- **unattested**: a successful mutating call under the contract's session that no effect covers (wrong action,
+  wrong resource, over `maxCount`, uncataloged API, or unresolvable resource). Fails closed.
+- **attempted-denied**: AWS denied a call made under the contract's credentials. The session policy held, but the actor tried something outside it.
+- **orphaned**: a mutating call by the same target role, inside the contract window, with no contract session (a bypass of the broker).
+- Approved effects that never ran are listed as `unusedEffects` (informational).
+
+## Quick start
+
+```bash
+npm ci && npm test            # 44 tests, fully offline
+npm run build
+
+zylorx keygen --out requester.key.json
+zylorx keygen --out approver.key.json
+zylorx keygen --out evidence.key.json
+zylorx trust-init --add requester=requester.key.json --add approver=approver.key.json --out trust.json
+
+terraform show -json tfplan > plan.json
+zylorx plan --plan plan.json --account 111122223333 --region us-east-1 \
+  --role arn:aws:iam::111122223333:role/ec-target --requester ci --intent "add logs bucket" --out contract.json
+zylorx sign --in contract.json --key requester.key.json --role requester --out s1.json
+zylorx sign --in s1.json       --key approver.key.json  --role approver  --out signed.json   # a human, after review
+zylorx issue     --in signed.json --trust trust.json --evidence-log ev.jsonl --evidence-key evidence.key.json --format env
+zylorx reconcile --in signed.json --trust trust.json --live --evidence-log ev.jsonl --evidence-key evidence.key.json
+zylorx evidence-verify --log ev.jsonl --key evidence.key.json
+```
+
+Exit codes: `0` ok, `1` violations or failed verification, `2` usage/runtime error.
+
+## Running the live AWS experiment
+
+1. `cd infra/terraform && terraform apply -var github_repo=ORG/REPO -var enforce_session_name=false` (the last flag only if you want scenario D, the orphan bypass).
+2. With credentials for the **broker** role in your shell:
+   `EC_LIVE=1 EC_ACCOUNT_ID=... EC_REGION=us-east-1 EC_TARGET_ROLE_ARN=... [EC_TRY_ORPHAN=1] npx tsx experiments/live-aws/run.ts`
+3. It prints a verdict per scenario after CloudTrail delivers (5-15 min) and exits `0` only if every scenario was classified as expected.
+
+## Known limits (read before relying on it)
+
+- **Management events only.** CloudTrail `LookupEvents` does not return S3 object-level or other data events; the catalog is deliberately management-plane only. Covering data events needs a trail plus an S3 log reader.
+- **Event delivery lag.** Reconcile after 5-15 minutes, or re-run. A clean result early is not proof; `unusedEffects` helps spot "nothing arrived yet".
+- **STS minimum is 900 s**, so credentials outlive short tasks. The reconciler window includes slack for this.
+- **Session policy size.** Large contracts exceed STS's session-policy limit and are refused; split them.
+- **Terraform side effects.** Some resources call extra APIs outside the catalog (for example `aws_security_group` revoking default egress). Those calls are denied by the session policy and show up as `attempted-denied`; widen the catalog deliberately rather than loosening contracts.
+- **Plan generator coverage.** Only the resource/operation pairs in `src/terraform.ts` are mapped. Anything else is listed as `unsupported`, and `plan` refuses to emit a contract unless `--allow-unsupported` is passed. Unknown ids at plan time (new instances, security groups) become type-wide wildcards and are reported as `broad`.
+- **Tamper evidence is not tamper proof.** Anchor the evidence head hash externally (a git tag, a ticket) to detect truncation of the tail.
+- **Not independently audited.** `infra/terraform` and the GitHub workflows were written but not applied or run in this environment, and the live experiment has not been run against a real account yet.

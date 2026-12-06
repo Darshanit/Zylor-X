@@ -1,1 +1,29 @@
-{"name":"effect-contract-mvp","version":"0.1.0","private":true,"type":"module","scripts":{"test":"vitest run","test:watch":"vitest","build":"tsc -p tsconfig.json"},"dependencies":{"canonicalize":"^2.1.0"},"devDependencies":{"@types/node":"^22.0.0","typescript":"^5.8.0","vitest":"^3.2.0"}}
+{
+  "name": "zylor-x",
+  "version": "0.1.0",
+  "description": "Bind production cloud changes to signed contracts, scope credentials to them, and reconcile CloudTrail against what was approved.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "zylorx": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test \"test/**/*.test.ts\"",
+    "cli": "tsx src/cli.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-cloudtrail": "^3.1185.0",
+    "@aws-sdk/client-sts": "^3.1185.0"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-s3": "^3.1185.0",
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}

@@ -1,0 +1,39 @@
+# Plans infrastructure changes and drafts the contract a human will review. Needs read-only AWS access.
+name: contract-plan
+on: workflow_dispatch
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci && npm run build
+      - uses: hashicorp/setup-terraform@v3
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.PLAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - working-directory: infra/app
+        run: |
+          terraform init -input=false
+          terraform plan -input=false -out=../../tfplan
+          terraform show -json ../../tfplan > ../../plan.json
+      - name: Draft contract
+        run: |
+          node dist/cli.js plan --plan plan.json --account "${{ vars.AWS_ACCOUNT_ID }}" --region "$AWS_REGION" \
+            --role "${{ vars.TARGET_ROLE_ARN }}" --requester "gha:${{ github.repository }}" \
+            --intent "${{ github.sha }}: ${{ github.event.head_commit.message || 'manual run' }}" \
+            --repo "${{ github.repository }}" --commit "${{ github.sha }}" --out contract.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tfplan
+          path: |
+            tfplan
+            plan.json
+            contract.json

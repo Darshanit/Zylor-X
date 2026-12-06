@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { contractFromPlan, type TfPlan } from "../src/terraform.js";
+import { verifyContract, signContract } from "../src/contract.js";
+import { ACCOUNT, REGION, ROLE_ARN, keys } from "./helpers.js";
+
+const opts = { accountId: ACCOUNT, region: REGION, roleArn: ROLE_ARN, requester: { id: "gha", kind: "pipeline" as const }, intent: "deploy", planSha256: "abc" };
+const rc = (address: string, type: string, actions: string[], before: any, after: any, after_unknown: any = {}) => ({
+  address, type, mode: "managed", change: { actions, before, after, after_unknown },
+});
+
+test("maps creates, deletes and replaces to catalog actions with counts", () => {
+  const plan: TfPlan = {
+    resource_changes: [
+      rc("aws_s3_bucket.logs", "aws_s3_bucket", ["create"], null, { bucket: "acme-logs" }),
+      rc("aws_s3_bucket_policy.logs", "aws_s3_bucket_policy", ["create"], null, { bucket: "acme-logs" }),
+      rc("aws_instance.a[0]", "aws_instance", ["create"], null, {}, { id: true }),
+      rc("aws_instance.a[1]", "aws_instance", ["create"], null, {}, { id: true }),
+      rc("aws_instance.old", "aws_instance", ["delete"], { id: "i-123" }, null),
+      rc("aws_dynamodb_table.t", "aws_dynamodb_table", ["delete"], { name: "t" }, null),
+      rc("aws_s3_bucket.same", "aws_s3_bucket", ["no-op"], {}, {}),
+      { address: "data.aws_caller_identity.me", type: "aws_caller_identity", mode: "data", change: { actions: ["read"] } },
+    ],
+  };
+  const r = contractFromPlan(plan, opts);
+  const byAction = Object.fromEntries(r.contract.effects.map((e) => [e.action, e]));
+  assert.deepEqual(byAction["s3:CreateBucket"], { action: "s3:CreateBucket", resources: ["arn:aws:s3:::acme-logs"], maxCount: 1 });
+  assert.equal(byAction["ec2:RunInstances"]!.maxCount, 2);
+  assert.deepEqual(byAction["ec2:RunInstances"]!.resources, [`arn:aws:ec2:${REGION}:${ACCOUNT}:instance/*`]);
+  assert.deepEqual(byAction["ec2:TerminateInstances"]!.resources, [`arn:aws:ec2:${REGION}:${ACCOUNT}:instance/i-123`]);
+  assert.deepEqual(byAction["dynamodb:DeleteTable"]!.resources, [`arn:aws:dynamodb:${REGION}:${ACCOUNT}:table/t`]);
+  assert.deepEqual(r.broad.sort(), ["aws_instance.a[0]", "aws_instance.a[1]"]);
+  assert.deepEqual(r.unsupported, []);
+  assert.equal(r.contract.source?.planSha256, "abc");
+});
+
+test("unsupported operations are reported, never silently dropped", () => {
+  const plan: TfPlan = {
+    resource_changes: [
+      rc("aws_sqs_queue.q", "aws_sqs_queue", ["create"], null, {}),
+      rc("aws_iam_role.r", "aws_iam_role", ["delete"], { name: "r" }, null),
+    ],
+  };
+  const r = contractFromPlan(plan, opts);
+  assert.deepEqual(r.unsupported.map((u) => u.address), ["aws_sqs_queue.q", "aws_iam_role.r"]);
+  assert.equal(r.contract.effects.length, 0);
+});
+
+test("a replace is delete + create: unsupported halves are still reported", () => {
+  const plan: TfPlan = { resource_changes: [rc("aws_dynamodb_table.t", "aws_dynamodb_table", ["delete", "create"], { name: "t" }, { name: "t" })] };
+  const r = contractFromPlan(plan, opts);
+  assert.deepEqual(r.contract.effects.map((e) => e.action), ["dynamodb:DeleteTable"]);
+  assert.deepEqual(r.unsupported.map((u) => u.operation), ["create"]);
+});
+
+test("only ingress security group rules are mapped; unknown group ids become a wildcard", () => {
+  const plan: TfPlan = {
+    resource_changes: [
+      rc("aws_security_group_rule.in", "aws_security_group_rule", ["create"], null, { type: "ingress" }, { security_group_id: true }),
+      rc("aws_security_group_rule.out", "aws_security_group_rule", ["create"], null, { type: "egress" }),
+    ],
+  };
+  const r = contractFromPlan(plan, opts);
+  assert.equal(r.contract.effects.length, 1);
+  assert.equal(r.contract.effects[0]!.action, "ec2:AuthorizeSecurityGroupIngress");
+  assert.deepEqual(r.broad, ["aws_security_group_rule.in"]);
+});
+
+test("a generated contract can be signed and verified", () => {
+  const k = keys();
+  const plan: TfPlan = { resource_changes: [rc("aws_s3_bucket.b", "aws_s3_bucket", ["create"], null, { bucket: "acme-b" })] };
+  const s = signContract(signContract(contractFromPlan(plan, opts).contract, k.requester, "requester"), k.approver, "approver");
+  assert.ok(verifyContract(s, k.trust).ok);
+});
