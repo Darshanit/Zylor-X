@@ -39,6 +39,12 @@ variable "enforce_session_name" {
   default     = true
 }
 
+variable "local_operator_arns" {
+  description = "Extra IAM principals (e.g. your IAM user) allowed to act as the broker from a laptop, for the live experiment. Leave empty in production."
+  type        = list(string)
+  default     = []
+}
+
 variable "create_trail" {
   description = "Create a multi-region CloudTrail with an S3 bucket for long-term evidence. LookupEvents works without it (90 days, management events)."
   type        = bool
@@ -122,7 +128,7 @@ data "aws_iam_policy_document" "target_trust" {
     actions = ["sts:AssumeRole"]
     principals {
       type        = "AWS"
-      identifiers = [aws_iam_role.broker.arn]
+      identifiers = concat([aws_iam_role.broker.arn], var.local_operator_arns)
     }
     dynamic "condition" {
       for_each = var.enforce_session_name ? [1] : []

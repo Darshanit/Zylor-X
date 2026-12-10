@@ -30,11 +30,11 @@ Resource ids follow the provider-native id Terraform uses, so plan-derived contr
 - IAM stays in the catalog although the MVP contract scope is "no IAM effects": observing IAM activity is what lets the system flag it.
 
 ## Known limits (v0.1)
-1. **Fixtures are synthetic.** They follow CloudTrail's documented structure from memory of the format, not from your account. Field shapes (for example EC2 `items` lists, S3 `bucketPolicy` as an object, IAM policy documents as strings, the EC2 denial code `Client.UnauthorizedOperation`) must be confirmed against real events. Put real events in `tests/fixtures/real/`.
+1. **Fixtures are synthetic.** They follow CloudTrail's documented structure from memory of the format, not from your account. Field shapes (for example EC2 `items` lists, S3 `bucketPolicy` as an object, IAM policy documents as strings, the EC2 denial code `Client.UnauthorizedOperation`) must be confirmed against real events. Check them against real events from your account.
 2. No implied-effect modelling yet (controller children, service-linked roles). No resource-count budget (`maxResourcesAffected`) because that needs aggregation across events.
 3. Matching is exact or trailing-`*` glob on resource id; `UNRESOLVED` ids match on operation and type only (deliberately loose for denied creates).
 4. Event-history lookups and S3 delivery are not modelled; latency is measured separately in the A44 spike.
 5. Only management events. S3 object-level and similar data events are out of scope.
 
 ## Adding a mapping
-Add a `CatalogEntry` in `src/catalog/entries.ts` (eventSource, eventName, apiAction, category, `extract`), add a synthetic fixture in `tests/fixtures/cloudtrail.ts`, add a row to the table test, and, when possible, a real event under `tests/fixtures/real/`.
+Add an entry to the catalog in `src/catalog.ts` and a matching case in `test/catalog.test.ts`. When possible, check it against a real CloudTrail event from your account.
