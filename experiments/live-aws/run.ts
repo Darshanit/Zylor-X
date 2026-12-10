@@ -13,7 +13,8 @@
  *
  * Costs: effectively nothing (a few empty S3 buckets that are deleted again).
  *
- * Run (with the BROKER role's credentials in the environment):
+ * Run with credentials allowed to assume the target role: the BROKER role's, or (from a laptop) an
+ * IAM user listed in the Terraform variable local_operator_arns:
  *   EC_LIVE=1 EC_ACCOUNT_ID=123456789012 EC_REGION=us-east-1 \
  *   EC_TARGET_ROLE_ARN=arn:aws:iam::123456789012:role/ec-target \
  *   npx tsx experiments/live-aws/run.ts
@@ -37,6 +38,8 @@ function env(name: string): string {
   return v;
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Outside us-east-1, S3 rejects CreateBucket without a matching LocationConstraint. */
+const locationFor = (region: string) => (region === "us-east-1" ? {} : { CreateBucketConfiguration: { LocationConstraint: region as never } });
 const s3With = (region: string, c: { accessKeyId: string; secretAccessKey: string; sessionToken: string }) => new S3Client({ region, credentials: c });
 
 async function attempt(label: string, fn: () => Promise<unknown>) {
@@ -92,8 +95,8 @@ async function main() {
   const s3 = s3With(region, issued.credentials);
   const startedAt = new Date(Date.now() - 60_000);
   console.log("acting with the scoped credentials:");
-  await attempt(`A create ${X}`, () => s3.send(new CreateBucketCommand({ Bucket: X, ...(region === "us-east-1" ? {} : { CreateBucketConfiguration: { LocationConstraint: region as never } }) })));
-  await attempt(`B create ${Y} (outside contract)`, () => s3.send(new CreateBucketCommand({ Bucket: Y })));
+  await attempt(`A create ${X}`, () => s3.send(new CreateBucketCommand({ Bucket: X, ...locationFor(region) })));
+  await attempt(`B create ${Y} (outside contract)`, () => s3.send(new CreateBucketCommand({ Bucket: Y, ...locationFor(region) })));
   await attempt(`C delete ${X}`, () => s3.send(new DeleteBucketCommand({ Bucket: X })));
 
   let expectedOrphans = 0;
@@ -103,7 +106,7 @@ async function main() {
     const out = await new STSClient({ region }).send(new AssumeRoleCommand({ RoleArn: roleArn, RoleSessionName: "manual-bypass" }));
     const c = out.Credentials!;
     const bypass = s3With(region, { accessKeyId: c.AccessKeyId!, secretAccessKey: c.SecretAccessKey!, sessionToken: c.SessionToken! });
-    await attempt(`D1 create ${Z}`, () => bypass.send(new CreateBucketCommand({ Bucket: Z })));
+    await attempt(`D1 create ${Z}`, () => bypass.send(new CreateBucketCommand({ Bucket: Z, ...locationFor(region) })));
     await attempt(`D2 delete ${Z}`, () => bypass.send(new DeleteBucketCommand({ Bucket: Z })));
     expectedOrphans = 2;
   }
