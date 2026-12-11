@@ -38,7 +38,8 @@ calling or whether a *plan* is compliant. This checks whether **what actually ha
 The 15 cataloged APIs: `s3:{CreateBucket,DeleteBucket,PutBucketPolicy,PutBucketPublicAccessBlock}`,
 `ec2:{RunInstances,TerminateInstances,CreateSecurityGroup,AuthorizeSecurityGroupIngress}`,
 `iam:{CreateRole,AttachRolePolicy,PutRolePolicy}`, `lambda:UpdateFunctionCode`, `rds:DeleteDBInstance`,
-`kms:ScheduleKeyDeletion`, `dynamodb:DeleteTable`.
+`kms:ScheduleKeyDeletion`, `dynamodb:DeleteTable`. `s3:PutBucketPublicAccessBlock` also covers removing the block
+(CloudTrail `DeleteBucketPublicAccessBlock`), because AWS authorizes both with that one IAM action.
 
 ## Finding types
 

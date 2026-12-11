@@ -37,7 +37,15 @@ export const CATALOG: ApiSpec[] = [
   { action: "s3:CreateBucket", eventSource: "s3.amazonaws.com", eventNames: ["CreateBucket"], risk: "medium", resources: bucketArn },
   { action: "s3:DeleteBucket", eventSource: "s3.amazonaws.com", eventNames: ["DeleteBucket"], risk: "critical", resources: bucketArn },
   { action: "s3:PutBucketPolicy", eventSource: "s3.amazonaws.com", eventNames: ["PutBucketPolicy"], risk: "critical", resources: bucketArn },
-  { action: "s3:PutBucketPublicAccessBlock", eventSource: "s3.amazonaws.com", eventNames: ["PutBucketPublicAccessBlock"], risk: "high", resources: bucketArn },
+  // AWS authorizes DeletePublicAccessBlock with the same IAM action, so removing the block is
+  // covered by (and only by) a contract effect for s3:PutBucketPublicAccessBlock.
+  {
+    action: "s3:PutBucketPublicAccessBlock",
+    eventSource: "s3.amazonaws.com",
+    eventNames: ["PutBucketPublicAccessBlock", "DeleteBucketPublicAccessBlock"],
+    risk: "high",
+    resources: bucketArn,
+  },
   {
     action: "ec2:RunInstances",
     eventSource: "ec2.amazonaws.com",

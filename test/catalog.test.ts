@@ -23,6 +23,7 @@ test("resource extraction per API", () => {
     [{ eventSource: "s3.amazonaws.com", eventName: "DeleteBucket", requestParameters: { bucketName: "b1" } }, ["arn:aws:s3:::b1"]],
     [{ eventSource: "s3.amazonaws.com", eventName: "PutBucketPolicy", requestParameters: { bucketName: "b1" } }, ["arn:aws:s3:::b1"]],
     [{ eventSource: "s3.amazonaws.com", eventName: "PutBucketPublicAccessBlock", requestParameters: { bucketName: "b1" } }, ["arn:aws:s3:::b1"]],
+    [{ eventSource: "s3.amazonaws.com", eventName: "DeleteBucketPublicAccessBlock", requestParameters: { bucketName: "b1" } }, ["arn:aws:s3:::b1"]],
     [{ eventSource: "ec2.amazonaws.com", eventName: "RunInstances", responseElements: { instancesSet: { items: [{ instanceId: "i-1" }, { instanceId: "i-2" }] } } }, ["arn:aws:ec2:us-east-1:111122223333:instance/i-1", "arn:aws:ec2:us-east-1:111122223333:instance/i-2"]],
     [{ eventSource: "ec2.amazonaws.com", eventName: "TerminateInstances", requestParameters: { instancesSet: { items: [{ instanceId: "i-9" }] } } }, ["arn:aws:ec2:us-east-1:111122223333:instance/i-9"]],
     [{ eventSource: "ec2.amazonaws.com", eventName: "CreateSecurityGroup", responseElements: { groupId: "sg-1" } }, ["arn:aws:ec2:us-east-1:111122223333:security-group/sg-1"]],
@@ -38,6 +39,8 @@ test("resource extraction per API", () => {
   ];
   const covered = new Set(cases.map(([p]) => lookupEvent(ev(p, s))!.action));
   assert.equal(covered.size, 15); // every cataloged API has at least one case
+  // removing a public access block is authorized (and attested) as s3:PutBucketPublicAccessBlock
+  assert.equal(lookupEvent(ev({ eventSource: "s3.amazonaws.com", eventName: "DeleteBucketPublicAccessBlock" }, s))!.action, "s3:PutBucketPublicAccessBlock");
   for (const [partial, want] of cases) {
     const e = ev(partial, s);
     assert.deepEqual(lookupEvent(e)!.resources(e), want, partial.eventName);

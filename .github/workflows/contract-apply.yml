@@ -36,15 +36,15 @@ jobs:
       TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
       SIGNED: ${{ inputs.signed_contract }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm }
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 24, cache: npm }
       - run: npm ci && npm run build
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: 1.15.9 # must match contract-plan, or the saved plan is rejected
           terraform_wrapper: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: tfplan
           run-id: ${{ inputs.plan_run_id }}
@@ -64,7 +64,7 @@ jobs:
           test -n "$EVIDENCE_KEY_JSON" || { echo "secret EVIDENCE_KEY_JSON is not set in the production environment"; exit 1; }
           umask 077 && printf '%s' "$EVIDENCE_KEY_JSON" > evidence.key.json
 
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.BROKER_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
@@ -84,7 +84,7 @@ jobs:
           terraform apply -input=false ../../tfplan
 
       # From here on, run even if the apply failed: a failed apply can still have changed things.
-      - uses: aws-actions/configure-aws-credentials@v4 # back to the broker: scoped creds cannot read CloudTrail
+      - uses: aws-actions/configure-aws-credentials@v6 # back to the broker: scoped creds cannot read CloudTrail
         if: always() && steps.issue.outcome == 'success'
         with:
           role-to-assume: ${{ vars.BROKER_ROLE_ARN }}
@@ -112,7 +112,7 @@ jobs:
         if: always() && hashFiles('evidence.jsonl') != ''
         run: node dist/cli.js evidence-verify --log evidence.jsonl --key evidence.key.json
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: evidence

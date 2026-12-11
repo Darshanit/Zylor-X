@@ -100,3 +100,19 @@ test("refuses to reconcile a tampered contract", () => {
   signed.contract.effects[0]!.maxCount = 50;
   assert.throws(() => reconcile(signed, []), /tampered/);
 });
+
+test("a contract-approved teardown (block removal + bucket delete) reconciles clean", () => {
+  const teardown: EffectSpec[] = [
+    { action: "s3:PutBucketPublicAccessBlock", resources: ["arn:aws:s3:::demo-b"], maxCount: 1 },
+    { action: "s3:DeleteBucket", resources: ["arn:aws:s3:::demo-b"], maxCount: 1 },
+  ];
+  const signed = approved(teardown, keys());
+  const session = sessionNameFor(signed.contractHash);
+  const r = reconcile(signed, [
+    ev({ eventSource: "s3.amazonaws.com", eventName: "DeleteBucketPublicAccessBlock", requestParameters: { bucketName: "demo-b" } }, session),
+    ev({ eventSource: "s3.amazonaws.com", eventName: "DeleteBucket", requestParameters: { bucketName: "demo-b" } }, session),
+  ]);
+  assert.equal(r.verdict, "clean");
+  assert.equal(r.matched.length, 2);
+  assert.deepEqual(r.unusedEffects, []);
+});
