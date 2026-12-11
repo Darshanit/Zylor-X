@@ -4,9 +4,9 @@
  * One contract with a changeId allows: create a security group (tag-scoped), add HTTPS from
  * 10.0.0.0/8 to it, delete it. With the contract's scoped credentials:
  *   A. create group G tagged zylorx-change=<changeId>       expected: succeeds, matched
- *   B. create a group WITHOUT that tag                       expected: AccessDenied (blocked), attempted-denied
+ *   B. create a group WITHOUT that tag                       expected: denied (blocked), attempted-denied
  *   C. add the approved rule to G                            expected: succeeds, matched
- *   D. add the same rule to the VPC's existing default group expected: AccessDenied (blocked), attempted-denied
+ *   D. add the same rule to the VPC's existing default group expected: denied (blocked), attempted-denied
  *   E. delete G                                              expected: succeeds, matched
  *
  * Before this change B and D would have succeeded in AWS and only been reported afterwards.
