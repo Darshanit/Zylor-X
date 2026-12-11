@@ -1,0 +1,78 @@
+{
+  "contract": {
+    "schema": "zylorx/v1",
+    "id": "3d783296-61c4-492c-b6e8-941014741f4f",
+    "createdAt": "2026-12-11T14:30:08.024Z",
+    "notBefore": "2026-12-11T14:30:08.024Z",
+    "expiresAt": "2026-12-11T18:30:08.024Z",
+    "requester": {
+      "id": "gha:Darshanit/Zylor-X",
+      "kind": "pipeline"
+    },
+    "target": {
+      "accountId": "667961682170",
+      "region": "ap-south-1",
+      "roleArn": "arn:aws:iam::667961682170:role/ec-target"
+    },
+    "intent": "remove the zylorx demo bucket, role and security group",
+    "effects": [
+      {
+        "action": "ec2:DeleteSecurityGroup",
+        "resources": [
+          "arn:aws:ec2:ap-south-1:667961682170:security-group/sg-0379a42dc265f358d"
+        ],
+        "maxCount": 1
+      },
+      {
+        "action": "ec2:RevokeSecurityGroupIngress",
+        "resources": [
+          "arn:aws:ec2:ap-south-1:667961682170:security-group/sg-0379a42dc265f358d"
+        ],
+        "maxCount": 1
+      },
+      {
+        "action": "iam:DeleteRole",
+        "resources": [
+          "arn:aws:iam::667961682170:role/zylorx-demo-ap-south-1"
+        ],
+        "maxCount": 1
+      },
+      {
+        "action": "iam:DeleteRolePolicy",
+        "resources": [
+          "arn:aws:iam::667961682170:role/zylorx-demo-ap-south-1"
+        ],
+        "maxCount": 1
+      },
+      {
+        "action": "s3:DeleteBucket",
+        "resources": [
+          "arn:aws:s3:::zylorx-demo-667961682170-ap-south-1"
+        ],
+        "maxCount": 1
+      },
+      {
+        "action": "s3:PutBucketPublicAccessBlock",
+        "resources": [
+          "arn:aws:s3:::zylorx-demo-667961682170-ap-south-1"
+        ],
+        "maxCount": 1
+      }
+    ],
+    "source": {
+      "type": "terraform-plan",
+      "planSha256": "d5c08afb5af4a9de06cf974f7760fc31490aeb828fb74f10cdeaf3edfd5b7cd9",
+      "repo": "Darshanit/Zylor-X",
+      "commit": "3bba1431a33ce93c792a689d44efbef17e86c338"
+    }
+  },
+  "contractHash": "b08ce6a7e5bc4fb05fc76f55f8d179e785c40c404d4af514b8b56fe40acdbf73",
+  "signatures": [
+    {
+      "keyId": "11049c5b0321bb44a0f4651bfb243a766d759be0d603a9ac965c51fb03406949",
+      "role": "approver",
+      "signedAt": "2026-12-11T14:31:09.093Z",
+      "signature": "VRghxlL1nrlX7pYkhQNwFitp419iOA1MVLftm74TYYuoarVvB5QLYB-8amvWvsIg8NF7pjerNN1OgiqTLg4RAQ"
+    }
+  ]
+}
