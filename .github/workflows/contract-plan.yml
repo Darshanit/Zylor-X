@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       intent:
-        description: What this change is for (goes into the contract)
+        description: What this change is for (goes into the contract; change it for a teardown)
         required: true
         default: create the zylorx demo bucket
       destroy:
@@ -39,6 +39,17 @@ jobs:
         with:
           role-to-assume: ${{ vars.PLAN_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Check the intent matches the operation
+        env:
+          DESTROY: ${{ inputs.destroy }}
+          INTENT: ${{ inputs.intent }}
+        run: |
+          # The intent is signed with the contract, so a teardown must not keep the default "create" text.
+          if [ "$DESTROY" = "true" ] && printf '%s' "$INTENT" | grep -qiE '(^|[^a-z])create([^a-z]|$)'; then
+            echo "::error::destroy is ticked but the intent says \"$INTENT\". Describe the teardown, e.g. \"remove the zylorx demo bucket\"."
+            exit 1
+          fi
 
       - name: Terraform plan
         working-directory: infra/app
