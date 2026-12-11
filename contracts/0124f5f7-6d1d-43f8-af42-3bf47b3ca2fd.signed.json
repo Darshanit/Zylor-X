@@ -1,0 +1,64 @@
+{
+  "contract": {
+    "schema": "zylorx/v1",
+    "id": "0124f5f7-6d1d-43f8-af42-3bf47b3ca2fd",
+    "createdAt": "2026-12-11T11:41:29.984Z",
+    "notBefore": "2026-12-11T11:41:29.984Z",
+    "expiresAt": "2026-12-11T15:41:29.984Z",
+    "requester": {
+      "id": "gha:Darshanit/Zylor-X",
+      "kind": "pipeline"
+    },
+    "target": {
+      "accountId": "667961682170",
+      "region": "ap-south-1",
+      "roleArn": "arn:aws:iam::667961682170:role/ec-target"
+    },
+    "intent": "remove the zylorx demo bucket and role",
+    "effects": [
+      {
+        "action": "iam:DeleteRole",
+        "resources": [
+          "arn:aws:iam::667961682170:role/zylorx-demo-ap-south-1"
+        ],
+        "maxCount": 1
+      },
+      {
+        "action": "iam:DeleteRolePolicy",
+        "resources": [
+          "arn:aws:iam::667961682170:role/zylorx-demo-ap-south-1"
+        ],
+        "maxCount": 1
+      },
+      {
+        "action": "s3:DeleteBucket",
+        "resources": [
+          "arn:aws:s3:::zylorx-demo-667961682170-ap-south-1"
+        ],
+        "maxCount": 1
+      },
+      {
+        "action": "s3:PutBucketPublicAccessBlock",
+        "resources": [
+          "arn:aws:s3:::zylorx-demo-667961682170-ap-south-1"
+        ],
+        "maxCount": 1
+      }
+    ],
+    "source": {
+      "type": "terraform-plan",
+      "planSha256": "2816b0223f8cf669c7b5a27afcb20a78f97083b730e57e5974a3a84f824cb7c0",
+      "repo": "Darshanit/Zylor-X",
+      "commit": "d15058c7da7dfb92971124036214a9d0cf6cc6c9"
+    }
+  },
+  "contractHash": "4cc2eb2e1157ebd96af6d58ef814217786838988ddec2c952c2976b1ecc97bdb",
+  "signatures": [
+    {
+      "keyId": "11049c5b0321bb44a0f4651bfb243a766d759be0d603a9ac965c51fb03406949",
+      "role": "approver",
+      "signedAt": "2026-12-11T11:42:24.743Z",
+      "signature": "XIW-unPYt3slZyuTfSfjYzRBi1V8mri0i_ibIhb4QovVNn82ylB4Vqeccgl7GOKs2RjQ0wNCbe8SPLeK906PAQ"
+    }
+  ]
+}
