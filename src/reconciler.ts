@@ -10,7 +10,7 @@
  *  - orphaned         a mutating call by the same target role, inside the contract window, that
  *                     was not made through any contract session at all (a bypass of the broker).
  */
-import { globMatch, isReadOnlyEvent, lookupEvent } from "./catalog.js";
+import { globMatch, isReadOnlyEvent, lookupEvent, documentHash } from "./catalog.js";
 import { hashContract, SESSION_PREFIX, sessionNameFor } from "./contract.js";
 import type { CloudTrailRecord, SignedContract } from "./types.js";
 
@@ -107,11 +107,27 @@ export function reconcile(signed: SignedContract, events: CloudTrailRecord[], op
         findings.push(mk("unattested", "high", e, resources, "could not determine the affected resources from the event, so it cannot be matched"));
         continue;
       }
-      const candidates = c.effects
+      const byResource = c.effects
         .map((eff, index) => ({ eff, index }))
         .filter(({ eff }) => eff.action === spec.action && resources.every((r) => eff.resources.some((p) => globMatch(p, r))));
-      if (candidates.length === 0) {
+      if (byResource.length === 0) {
         findings.push(mk("unattested", spec.risk, e, resources, `no effect permits ${spec.action} on ${resources.join(", ")}`));
+        continue;
+      }
+      const docHash = spec.document ? documentHash(spec.document(e)) : undefined;
+      const candidates = byResource.filter(({ eff }) => eff.documentSha256 === undefined || eff.documentSha256 === docHash);
+      if (candidates.length === 0) {
+        findings.push(
+          mk(
+            "unattested",
+            spec.risk,
+            e,
+            resources,
+            docHash
+              ? `${spec.action} sent a policy document (sha256 ${docHash.slice(0, 12)}) that differs from the approved one`
+              : `${spec.action} carried no readable policy document, so it cannot be matched to the approved one`,
+          ),
+        );
         continue;
       }
       const open = candidates.find(({ eff, index }) => eff.maxCount === undefined || (usage[index] ?? 0) < eff.maxCount);

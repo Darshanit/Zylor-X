@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { reconcile } from "../src/reconciler.js";
 import { sessionNameFor } from "../src/contract.js";
+import { documentHash } from "../src/catalog.js";
 import { approved, ev, keys } from "./helpers.js";
 import type { EffectSpec } from "../src/types.js";
 
@@ -115,4 +116,23 @@ test("a contract-approved teardown (block removal + bucket delete) reconciles cl
   assert.equal(r.verdict, "clean");
   assert.equal(r.matched.length, 2);
   assert.deepEqual(r.unusedEffects, []);
+});
+
+test("IAM policy calls match only the approved document, whatever its formatting", () => {
+  const perms = { Version: "2012-10-17", Statement: [{ Effect: "Allow", Action: "s3:ListAllMyBuckets", Resource: "*" }] };
+  const role = "arn:aws:iam::111122223333:role/demo";
+  const signed = approved([{ action: "iam:PutRolePolicy", resources: [role], maxCount: 2, documentSha256: documentHash(perms)! }], keys());
+  const session = sessionNameFor(signed.contractHash);
+  const put = (doc: string) => ev({ eventSource: "iam.amazonaws.com", eventName: "PutRolePolicy", requestParameters: { roleName: "demo", policyName: "p", policyDocument: doc } }, session);
+  // same document, different key order and whitespace, and URL-encoded: both match
+  const reordered = JSON.stringify({ Statement: [{ Resource: "*", Action: "s3:ListAllMyBuckets", Effect: "Allow" }], Version: "2012-10-17" }, null, 2);
+  const ok = reconcile(signed, [put(reordered), put(encodeURIComponent(JSON.stringify(perms)))]);
+  assert.equal(ok.verdict, "clean");
+  assert.equal(ok.matched.length, 2);
+  // a wider policy on the same role is caught even though action and role match
+  const wider = JSON.stringify({ ...perms, Statement: [{ Effect: "Allow", Action: "*", Resource: "*" }] });
+  const bad = reconcile(signed, [put(wider)]);
+  assert.equal(bad.verdict, "violations");
+  assert.equal(bad.findings[0]!.kind, "unattested");
+  assert.match(bad.findings[0]!.reason, /differs from the approved one/);
 });

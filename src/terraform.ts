@@ -6,6 +6,7 @@
  * Resource types or operations we cannot translate are reported as `unsupported`, because a
  * contract that silently omits them would make the real apply look like a violation.
  */
+import { documentHash } from "./catalog.js";
 import { newContract } from "./contract.js";
 import type { Contract, EffectSpec } from "./types.js";
 
@@ -52,6 +53,8 @@ interface Mapped {
   action: string;
   resource: string;
   broad?: boolean;
+  /** sha256 of the canonical policy document the call will send, when known at plan time. */
+  doc?: string;
 }
 
 /** Use the planned value if it is known now, else fall back to a wildcard. */
@@ -60,6 +63,17 @@ function known(value: unknown, isUnknown: unknown, build: (v: string) => string,
   return { resource: wild, broad: true };
 }
 const one = (action: string, r: { resource: string; broad: boolean }): Mapped[] => [{ action, resource: r.resource, broad: r.broad }];
+
+/**
+ * Like `one`, for calls that send a policy document. If the document is known at plan time its
+ * hash is bound into the effect; if not, the effect cannot pin it and is reported as broad.
+ */
+const withDoc = (action: string, r: { resource: string; broad: boolean }, value: unknown, isUnknown: unknown): Mapped[] => {
+  const doc = isUnknown ? undefined : documentHash(value);
+  return [{ action, resource: r.resource, broad: r.broad || doc === undefined, ...(doc ? { doc } : {}) }];
+};
+const roleArnOf = (c: Ctx, name: unknown, isUnknown: unknown) =>
+  known(name, isUnknown, (v) => `arn:aws:iam::${c.account}:role/${v}`, `arn:aws:iam::${c.account}:role/*`);
 
 const bucket = (c: Ctx, side: "before" | "after") =>
   known(c[side].bucket, side === "after" && c.unknown.bucket, (v) => `arn:aws:s3:::${v}`, "arn:aws:s3:::*");
@@ -75,8 +89,8 @@ const RULES: Record<string, Rule> = {
     delete: (c) => one("s3:DeleteBucket", bucket(c, "before")),
   },
   aws_s3_bucket_policy: {
-    create: (c) => one("s3:PutBucketPolicy", bucket(c, "after")),
-    update: (c) => one("s3:PutBucketPolicy", bucket(c, "after")),
+    create: (c) => withDoc("s3:PutBucketPolicy", bucket(c, "after"), c.after.policy, c.unknown.policy),
+    update: (c) => withDoc("s3:PutBucketPolicy", bucket(c, "after"), c.after.policy, c.unknown.policy),
   },
   aws_s3_bucket_public_access_block: {
     create: (c) => one("s3:PutBucketPublicAccessBlock", bucket(c, "after")),
@@ -96,12 +110,15 @@ const RULES: Record<string, Rule> = {
     create: (c) => (c.after.type === "ingress" ? one("ec2:AuthorizeSecurityGroupIngress", sgId(c)) : []),
   },
   aws_iam_role: {
-    create: (c) => one("iam:CreateRole", known(c.after.name, c.unknown.name, (v) => `arn:aws:iam::${c.account}:role/${v}`, `arn:aws:iam::${c.account}:role/*`)),
+    // the trust policy decides who can become the role, so it is bound like a permissions policy
+    create: (c) => withDoc("iam:CreateRole", roleArnOf(c, c.after.name, c.unknown.name), c.after.assume_role_policy, c.unknown.assume_role_policy),
+    delete: (c) => one("iam:DeleteRole", roleArnOf(c, c.before.name, false)),
   },
   aws_iam_role_policy_attachment: { create: (c) => one("iam:AttachRolePolicy", role(c)) },
   aws_iam_role_policy: {
-    create: (c) => one("iam:PutRolePolicy", role(c)),
-    update: (c) => one("iam:PutRolePolicy", role(c)),
+    create: (c) => withDoc("iam:PutRolePolicy", role(c), c.after.policy, c.unknown.policy),
+    update: (c) => withDoc("iam:PutRolePolicy", role(c), c.after.policy, c.unknown.policy),
+    delete: (c) => one("iam:DeleteRolePolicy", roleArnOf(c, c.before.role, false)),
   },
   aws_lambda_function: {
     update: (c) =>
@@ -119,7 +136,8 @@ const RULES: Record<string, Rule> = {
 };
 
 export function contractFromPlan(plan: TfPlan, opts: PlanOptions): PlanResult {
-  const byAction = new Map<string, { resources: Set<string>; count: number }>();
+  // one effect per (action, policy document): two different documents must not share an effect
+  const byAction = new Map<string, { action: string; doc?: string; resources: Set<string>; count: number }>();
   const unsupported: PlanResult["unsupported"] = [];
   const broad = new Set<string>();
 
@@ -140,10 +158,11 @@ export function contractFromPlan(plan: TfPlan, opts: PlanOptions): PlanResult {
         continue;
       }
       for (const m of mapper(ctx)) {
-        const slot = byAction.get(m.action) ?? { resources: new Set<string>(), count: 0 };
+        const key = `${m.action}|${m.doc ?? ""}`;
+        const slot = byAction.get(key) ?? { action: m.action, ...(m.doc ? { doc: m.doc } : {}), resources: new Set<string>(), count: 0 };
         slot.resources.add(m.resource);
         slot.count++;
-        byAction.set(m.action, slot);
+        byAction.set(key, slot);
         if (m.broad) broad.add(rc.address);
       }
     }
@@ -151,7 +170,7 @@ export function contractFromPlan(plan: TfPlan, opts: PlanOptions): PlanResult {
 
   const effects: EffectSpec[] = [...byAction.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([action, v]) => ({ action, resources: [...v.resources].sort(), maxCount: v.count }));
+    .map(([, v]) => ({ action: v.action, resources: [...v.resources].sort(), maxCount: v.count, ...(v.doc ? { documentSha256: v.doc } : {}) }));
 
   const contract = newContract({
     requester: opts.requester,

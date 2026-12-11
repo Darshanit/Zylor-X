@@ -90,6 +90,9 @@ test("over-broad, unknown and non-ARN resources are rejected", () => {
     { action: "s3:GetObject", resources: ["arn:aws:s3:::x/*"] },
     { action: "s3:CreateBucket", resources: [] },
     { action: "s3:CreateBucket", resources: ["arn:aws:s3:::x"], maxCount: 0 },
+    // a document hash only makes sense for calls that send a document, and must be real hex
+    { action: "s3:CreateBucket", resources: ["arn:aws:s3:::x"], documentSha256: "a".repeat(64) },
+    { action: "iam:PutRolePolicy", resources: ["arn:aws:iam::1:role/r"], documentSha256: "not-a-hash" },
   ] as EffectSpec[]) {
     assert.ok(!verifyContract(approved([bad], k), k.trust).ok, JSON.stringify(bad));
   }

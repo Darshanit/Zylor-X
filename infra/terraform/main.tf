@@ -71,7 +71,7 @@ locals {
   catalog_actions = [
     "s3:CreateBucket", "s3:DeleteBucket", "s3:PutBucketPolicy", "s3:PutBucketPublicAccessBlock",
     "ec2:RunInstances", "ec2:TerminateInstances", "ec2:CreateSecurityGroup", "ec2:AuthorizeSecurityGroupIngress",
-    "iam:CreateRole", "iam:AttachRolePolicy", "iam:PutRolePolicy",
+    "iam:CreateRole", "iam:AttachRolePolicy", "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:DeleteRole",
     "lambda:UpdateFunctionCode", "rds:DeleteDBInstance", "kms:ScheduleKeyDeletion", "dynamodb:DeleteTable",
   ]
 

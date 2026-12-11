@@ -1,5 +1,5 @@
 /**
- * CloudTrail catalog: the 15 sensitive management-plane APIs this platform can
+ * CloudTrail catalog: the 17 sensitive management-plane APIs this platform can
  * attest and reconcile. Each entry maps an IAM action to its CloudTrail event
  * and knows how to extract the affected resource ARNs from a CloudTrail record.
  *
@@ -7,6 +7,8 @@
  * live fetch path) returns management events only; S3 object-level calls are data
  * events and need a separate trail + S3 log reader.
  */
+import { canonicalize } from "./canonical.js";
+import { sha256Hex } from "./crypto.js";
 import type { CloudTrailRecord } from "./types.js";
 
 export interface ApiSpec {
@@ -19,6 +21,30 @@ export interface ApiSpec {
   /** Extra resource ARNs the call needs in the session policy beyond the contract resources. */
   supportingResources?: string[];
   resources(e: CloudTrailRecord): string[];
+  /** For calls that send a policy document: the document from the CloudTrail record. */
+  document?(e: CloudTrailRecord): unknown;
+}
+
+/**
+ * sha256 of a policy document's RFC 8785 canonical JSON, so formatting and key order don't
+ * matter. Accepts the parsed object or a JSON string (CloudTrail may URL-encode it).
+ * Returns undefined when there is no parseable document.
+ */
+export function documentHash(doc: unknown): string | undefined {
+  let v = doc;
+  if (typeof doc === "string") {
+    try {
+      v = JSON.parse(doc);
+    } catch {
+      try {
+        v = JSON.parse(decodeURIComponent(doc));
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  if (v === null || typeof v !== "object") return undefined;
+  return sha256Hex(canonicalize(v));
 }
 
 type P = Record<string, any>;
@@ -36,7 +62,14 @@ const instanceArns = (e: CloudTrailRecord, items: any[] | undefined) =>
 export const CATALOG: ApiSpec[] = [
   { action: "s3:CreateBucket", eventSource: "s3.amazonaws.com", eventNames: ["CreateBucket"], risk: "medium", resources: bucketArn },
   { action: "s3:DeleteBucket", eventSource: "s3.amazonaws.com", eventNames: ["DeleteBucket"], risk: "critical", resources: bucketArn },
-  { action: "s3:PutBucketPolicy", eventSource: "s3.amazonaws.com", eventNames: ["PutBucketPolicy"], risk: "critical", resources: bucketArn },
+  {
+    action: "s3:PutBucketPolicy",
+    eventSource: "s3.amazonaws.com",
+    eventNames: ["PutBucketPolicy"],
+    risk: "critical",
+    resources: bucketArn,
+    document: (e) => rp(e).bucketPolicy,
+  },
   // AWS authorizes DeletePublicAccessBlock with the same IAM action, so removing the block is
   // covered by (and only by) a contract effect for s3:PutBucketPublicAccessBlock.
   {
@@ -81,9 +114,26 @@ export const CATALOG: ApiSpec[] = [
     risk: "high",
     resources: (e) => sgArn(e, rp(e).groupId),
   },
-  { action: "iam:CreateRole", eventSource: "iam.amazonaws.com", eventNames: ["CreateRole"], risk: "high", resources: roleArn },
+  // IAM is global: CloudTrail records these in us-east-1 whatever region the caller uses.
+  {
+    action: "iam:CreateRole",
+    eventSource: "iam.amazonaws.com",
+    eventNames: ["CreateRole"],
+    risk: "high",
+    resources: roleArn,
+    document: (e) => rp(e).assumeRolePolicyDocument, // the trust policy: who can become this role
+  },
   { action: "iam:AttachRolePolicy", eventSource: "iam.amazonaws.com", eventNames: ["AttachRolePolicy"], risk: "critical", resources: roleArn },
-  { action: "iam:PutRolePolicy", eventSource: "iam.amazonaws.com", eventNames: ["PutRolePolicy"], risk: "critical", resources: roleArn },
+  {
+    action: "iam:PutRolePolicy",
+    eventSource: "iam.amazonaws.com",
+    eventNames: ["PutRolePolicy"],
+    risk: "critical",
+    resources: roleArn,
+    document: (e) => rp(e).policyDocument,
+  },
+  { action: "iam:DeleteRolePolicy", eventSource: "iam.amazonaws.com", eventNames: ["DeleteRolePolicy"], risk: "high", resources: roleArn },
+  { action: "iam:DeleteRole", eventSource: "iam.amazonaws.com", eventNames: ["DeleteRole"], risk: "high", resources: roleArn },
   {
     action: "lambda:UpdateFunctionCode",
     eventSource: "lambda.amazonaws.com",

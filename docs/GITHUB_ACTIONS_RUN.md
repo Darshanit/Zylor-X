@@ -8,8 +8,10 @@ contract-plan (GitHub)  ->  you review + sign contract.json (laptop)  ->  PR to 
         ->  scoped STS session runs `terraform apply`  ->  CloudTrail  ->  reconcile  ->  signed evidence
 ```
 
-The change being applied is `infra/app`: one S3 bucket plus its public access block. Both are
-cataloged actions, so the contract lists exact ARNs. Everything here is free or fractions of a cent.
+The change being applied is `infra/app`: an S3 bucket with its public access block, and an IAM role
+(`zylorx-demo-<region>`) with one inline policy. All four are cataloged actions, so the contract lists
+exact ARNs, and for the role it also pins the exact trust and permissions documents (see "Policy
+documents" below). Everything here is free or fractions of a cent.
 
 Values below are for the Zylor-X account (`667961682170`, `ap-south-1`); replace them for another account.
 
@@ -74,9 +76,13 @@ node dist/cli.js trust-init --add approver=$HOME/zylorx-keys/approver.key.json -
 
 ## 4. Run it
 
-1. **Actions → contract-plan → Run workflow.** The run summary shows the draft contract and the run id.
-   Expect two effects: `s3:CreateBucket` and `s3:PutBucketPublicAccessBlock` on
-   `arn:aws:s3:::zylorx-demo-667961682170-ap-south-1`. The contract expires 4 hours after the plan.
+1. **Actions → contract-plan → Run workflow** (or `gh workflow run contract-plan.yml -f intent="..."`).
+   The run summary shows the draft contract and the run id. Expect four effects:
+   - `s3:CreateBucket` and `s3:PutBucketPublicAccessBlock` on `arn:aws:s3:::zylorx-demo-667961682170-ap-south-1`
+   - `iam:CreateRole` and `iam:PutRolePolicy` on `arn:aws:iam::667961682170:role/zylorx-demo-ap-south-1`,
+     each with a `documentSha256`
+
+   The contract expires 4 hours after the plan.
 2. **Review and sign** (laptop):
    ```bash
    RUN_ID=<plan run id>
@@ -94,19 +100,31 @@ node dist/cli.js trust-init --add approver=$HOME/zylorx-keys/approver.key.json -
 3. **Actions → contract-apply → Run workflow** with `signed_contract` = `contracts/<id>.signed.json`
    and `plan_run_id` = the plan run id. Approve the deployment when GitHub asks.
 4. The job applies with the scoped session (the log prints an `assumed-role/ec-target/ec-...` ARN),
-   then polls CloudTrail for up to 20 minutes. Expected result: `CLEAN: 2 matched, 0 unattested,
-   0 attempted-denied, 0 orphaned`. The `evidence` artifact holds `evidence.jsonl` and `reconcile-report.json`.
+   then polls CloudTrail for up to 20 minutes. Expected result: `CLEAN: 4 matched, 0 unattested,
+   0 attempted-denied, 0 orphaned`. IAM events are read from us-east-1, where CloudTrail records them. The `evidence` artifact holds `evidence.jsonl` and `reconcile-report.json`.
 
-## 5. Tear down the demo bucket through a contract
+## 5. Tear down infra/app through a contract
 
 Deleting is a change too, so it can go through the same loop:
 
-1. **Actions → contract-plan → Run workflow** with **destroy** ticked and an intent such as
-   `remove the zylorx demo bucket`. Expect two effects on the demo bucket: `s3:PutBucketPublicAccessBlock`
-   (AWS uses this permission to remove the block) and `s3:DeleteBucket` (risk: critical).
+1. Start the plan with **destroy** ticked and a teardown intent (the plan refuses an intent that says "create"):
+   `gh workflow run contract-plan.yml -R Darshanit/Zylor-X -f intent="remove the zylorx demo resources" -f destroy=true`.
+   Expect four effects: `s3:PutBucketPublicAccessBlock` (AWS uses this permission to remove the block) and
+   `s3:DeleteBucket` (critical) on the bucket, `iam:DeleteRolePolicy` and `iam:DeleteRole` on the role.
 2. Review, sign and merge exactly as in section 4, then run **contract-apply** with the new contract and run id.
-3. Expected result: `CLEAN: 2 matched`. CloudTrail records the two calls as `DeleteBucketPublicAccessBlock`
-   and `DeleteBucket`.
+3. Expected result: `CLEAN: 4 matched`.
+
+## Policy documents
+
+For calls that carry a policy (`iam:CreateRole`'s trust policy, `iam:PutRolePolicy`, `s3:PutBucketPolicy`),
+an action and an ARN are not enough: approving "put a policy on role X" would cover any policy, including
+`Action: "*"`. So the plan step hashes the exact document Terraform will send (RFC 8785 canonical JSON,
+so formatting and key order don't matter) into the effect as `documentSha256`, and the reconciler flags
+any such call whose document hashes differently, as `unattested`.
+
+This check is detective, not preventive: IAM has no condition key for a policy's contents, so the session
+policy cannot block a different document. The reconcile step catches it after the fact and fails the job.
+To review the actual documents, read them in the plan (`jq '.resource_changes[] | select(.type|startswith("aws_iam")) | .change.after' /tmp/zx-plan/plan.json`).
 
 ## 6. Clean up (laptop)
 
