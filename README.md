@@ -73,10 +73,27 @@ Exit codes: `0` ok, `1` violations or failed verification, `2` usage/runtime err
 
 ## Running the live AWS experiment
 
-1. `cd infra/terraform && terraform apply -var github_repo=ORG/REPO -var enforce_session_name=false` (the last flag only if you want scenario D, the orphan bypass).
-2. With credentials for the **broker** role in your shell:
-   `EC_LIVE=1 EC_ACCOUNT_ID=... EC_REGION=us-east-1 EC_TARGET_ROLE_ARN=... [EC_TRY_ORPHAN=1] npx tsx experiments/live-aws/run.ts`
+1. `cd infra/terraform && terraform apply -var region=REGION -var github_repo=ORG/REPO [-var 'local_operator_arns=["arn:aws:iam::ACCOUNT:user/YOU"]'] [-var enforce_session_name=false]`.
+   `local_operator_arns` lets your IAM user act as the broker from a laptop; `enforce_session_name=false` is only needed for scenario D (the orphan bypass).
+2. With credentials for the broker role, or for a user listed in `local_operator_arns`:
+   `EC_LIVE=1 EC_ACCOUNT_ID=... EC_REGION=... EC_TARGET_ROLE_ARN=... [EC_TRY_ORPHAN=1] npx tsx experiments/live-aws/run.ts`
 3. It prints a verdict per scenario after CloudTrail delivers (5-15 min) and exits `0` only if every scenario was classified as expected.
+4. `terraform destroy` with the same `-var` flags when you are done.
+
+### Results (2026-12-11, ap-south-1, Terraform AWS provider 6.75.0)
+
+All four scenarios were classified as expected, with real STS, S3 and CloudTrail:
+
+| Scenario | AWS outcome | Zylor-X finding |
+|---|---|---|
+| A. create bucket in contract | succeeded | matched |
+| B. create bucket outside contract | AccessDenied (session policy) | attempted-denied (medium) |
+| C. delete bucket in contract | succeeded | matched |
+| D. target role used directly, no contract (create + delete) | succeeded | orphaned ×2 (medium, critical) |
+
+CloudTrail `LookupEvents` returned the events within about 2 minutes. The signed evidence chain verified intact.
+Credentials came from `aws login` through a `credential_process` profile, because the Terraform AWS provider
+does not read `login_session` profiles yet (hashicorp/terraform-provider-aws#45316).
 
 ## Known limits (read before relying on it)
 

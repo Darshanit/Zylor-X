@@ -103,7 +103,21 @@ async function main() {
   if (tryOrphan) {
     console.log("bypass attempt: assuming the target role directly with a non-contract session name...");
     const { STSClient, AssumeRoleCommand } = await import("@aws-sdk/client-sts");
-    const out = await new STSClient({ region }).send(new AssumeRoleCommand({ RoleArn: roleArn, RoleSessionName: "manual-bypass" }));
+    // IAM changes (e.g. applying enforce_session_name=false) take a while to reach STS, so retry denials for up to 2 minutes.
+    const sts = new STSClient({ region });
+    let out;
+    for (let tries = 1; ; tries++) {
+      try {
+        out = await sts.send(new AssumeRoleCommand({ RoleArn: roleArn, RoleSessionName: "manual-bypass" }));
+        break;
+      } catch (e) {
+        if ((e as { name?: string }).name !== "AccessDenied" || tries >= 12) {
+          throw new Error("bypass AssumeRole was denied: apply Terraform with -var enforce_session_name=false and wait a minute", { cause: e });
+        }
+        console.log(`  AssumeRole denied, IAM may still be updating; retrying in 10s (${tries}/12)`);
+        await sleep(10_000);
+      }
+    }
     const c = out.Credentials!;
     const bypass = s3With(region, { accessKeyId: c.AccessKeyId!, secretAccessKey: c.SecretAccessKey!, sessionToken: c.SessionToken! });
     await attempt(`D1 create ${Z}`, () => bypass.send(new CreateBucketCommand({ Bucket: Z, ...locationFor(region) })));
