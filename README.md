@@ -81,6 +81,16 @@ Exit codes: `0` ok, `1` violations or failed verification, `2` usage/runtime err
 3. It prints a verdict per scenario after CloudTrail delivers (5-15 min) and exits `0` only if every scenario was classified as expected.
 4. `terraform destroy` with the same `-var` flags when you are done.
 
+To run every live check in one go (`run.ts`, then `iam-negative.ts`), with a guaranteed cleanup of anything
+named `ec-exp-*` at the end, even if a check fails or you press Ctrl+C:
+
+```
+EC_LIVE=1 EC_ACCOUNT_ID=... EC_REGION=... EC_TARGET_ROLE_ARN=... npm run live
+```
+
+It ends with `ALL LIVE CHECKS PASSED` (exit 0) or names the checks that failed. `npm run live:cleanup` lists
+leftovers on its own; add `-- --delete` to remove them. Run both with your own admin credentials.
+
 ### IAM negative test
 
 `experiments/live-aws/iam-negative.ts` checks that a policy wider than the approved one is caught. Under one
@@ -91,7 +101,7 @@ Same prerequisites and environment variables as `run.ts`.
 
 ### Results (2026-12-11, ap-south-1, Terraform AWS provider 6.75.0)
 
-All four scenarios were classified as expected, with real STS, S3 and CloudTrail:
+**Laptop experiment (`run.ts`).** All four scenarios were classified as expected, with real STS, S3 and CloudTrail:
 
 | Scenario | AWS outcome | Zylor-X finding |
 |---|---|---|
@@ -104,6 +114,29 @@ CloudTrail `LookupEvents` returned the events within about 2 minutes. The signed
 Credentials came from `aws login` through a `credential_process` profile, because the Terraform AWS provider
 does not read `login_session` profiles yet (hashicorp/terraform-provider-aws#45316).
 
+**IAM negative test (`iam-negative.ts`).** AWS accepted a wider policy (`s3:*` on `*`) on the contract's role,
+because a session policy cannot inspect policy contents. Reconcile reported exactly one finding,
+`[critical] unattested: iam:PutRolePolicy sent a policy document … that differs from the approved one`, and the
+four approved calls (create role, approved policy, delete policy, delete role) matched.
+
+**Full loop through GitHub Actions** (plan → approver signature → `production` approval → scoped session runs
+`terraform apply` → CloudTrail → reconcile → signed evidence). Every run's evidence chain verified intact.
+
+| Change (`infra/app`) | Effects | Reconcile | Run |
+|---|---|---|---|
+| S3 bucket + public access block: create | 2 | CLEAN, 2 matched | [48764412330](https://github.com/Darshanit/Zylor-X/actions/runs/48764412330) |
+| S3: teardown | 2 | CLEAN, 2 matched | [48769487518](https://github.com/Darshanit/Zylor-X/actions/runs/48769487518) |
+| + IAM role with pinned trust and permissions documents: create | 4 | CLEAN, 4 matched | [48774523813](https://github.com/Darshanit/Zylor-X/actions/runs/48774523813) |
+| S3 + IAM: teardown | 4 | CLEAN, 4 matched | [48775711477](https://github.com/Darshanit/Zylor-X/actions/runs/48775711477) |
+| + security group (new-group pinning, hashed rules): first create | 7 | **1 finding**: a second default-egress removal | [48798312240](https://github.com/Darshanit/Zylor-X/actions/runs/48798312240) |
+| S3 + IAM + security group: create after the fix | 8 | CLEAN, 8 matched | [48802084961](https://github.com/Darshanit/Zylor-X/actions/runs/48802084961) |
+| S3 + IAM + security group: teardown | 6 | CLEAN, 6 matched | [48803383194](https://github.com/Darshanit/Zylor-X/actions/runs/48803383194) |
+
+The one finding was real: Terraform's provider removes a new group's default egress twice (IPv4, then IPv6,
+which AWS accepts even though no IPv6 rule exists), and the contract only allowed one. The reconcile flagged
+the extra call instead of passing it; the mapping now pins both removals to their exact rules. CloudTrail
+delivered events within 1-3 minutes in every run; IAM events come from us-east-1.
+
 ## Running it through GitHub Actions
 
 `contract-plan` and `contract-apply` run the same loop with a human approval gate (the `production`
@@ -114,11 +147,11 @@ environment) and Terraform state in S3. Setup and a step-by-step run: [docs/GITH
 - **Management events only.** CloudTrail `LookupEvents` does not return S3 object-level or other data events; the catalog is deliberately management-plane only. Covering data events needs a trail plus an S3 log reader.
 - **Event delivery lag.** Reconcile after 5-15 minutes, or re-run. A clean result early is not proof; `unusedEffects` helps spot "nothing arrived yet".
 - **STS minimum is 900 s**, so credentials outlive short tasks. The reconciler window includes slack for this.
-- **Session policy size.** Large contracts exceed STS's session-policy limit and are refused; split them.
+- **Session policy size.** STS caps a session policy at 2,048 characters. Actions on the same resources share one statement (the demo's 8-effect create is about 1,250 characters), but contracts touching many distinct resources can still exceed it; `issue` refuses them, so split the change.
 - **Terraform side effects.** Some resources call extra APIs that the plan doesn't show (for example `aws_security_group` revoking AWS's default egress rule, which is now mapped). Unmapped ones are denied by the session policy and show up as `attempted-denied`; widen the catalog deliberately rather than loosening contracts.
 - **Policy and rule contents are checked after the fact.** Effects that send a policy document (`iam:CreateRole`, `iam:PutRolePolicy`, `s3:PutBucketPolicy`) or an ingress rule set (`ec2:AuthorizeSecurityGroupIngress`) carry a `documentSha256`, and reconcile flags a call with any other content. IAM cannot enforce this in the session policy, so different content is caught, not prevented.
 - **New resources are pinned after the fact.** A resource created by the change itself (a new security group) has no id at plan time, so its effects name `security-group/*` with `newResourcesOnly: true`, and reconcile flags any call that touches a group the session did not create. The session policy itself still allows those actions on any group.
 - **Global services.** IAM events are recorded in us-east-1; `reconcile --live` reads the contract's region and us-east-1.
 - **Plan generator coverage.** Only the resource/operation pairs in `src/terraform.ts` are mapped. Anything else is listed as `unsupported`, and `plan` refuses to emit a contract unless `--allow-unsupported` is passed. Unknown ids at plan time (new instances, security groups) become type-wide wildcards and are reported as `broad`.
 - **Tamper evidence is not tamper proof.** Anchor the evidence head hash externally (a git tag, a ticket) to detect truncation of the tail.
-- **Not independently audited.** `infra/terraform` and the GitHub workflows were written but not applied or run in this environment, and the live experiment has not been run against a real account yet.
+- **Not independently audited.** The flow has been exercised against one real account (results above), but no one outside the project has reviewed the broker, reconciler, trust policies or workflows for ways around them.

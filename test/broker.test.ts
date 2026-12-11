@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildSessionPolicy, issueCredentials, type AssumeRoleInput, type StsLike } from "../src/broker.js";
 import { EvidenceLog } from "../src/evidence.js";
+import { lookupAction } from "../src/catalog.js";
 import { approved, keys, ROLE_ARN } from "./helpers.js";
 import type { EffectSpec } from "../src/types.js";
 
@@ -99,4 +100,27 @@ test("effects that differ only in reconcile-time checks share one session-policy
     ).contract,
   );
   assert.equal(p.Statement.filter((s) => s.Action.includes("ec2:RevokeSecurityGroupEgress")).length, 1);
+});
+
+test("merging statements by resource set grants exactly the same (action, resource) pairs", () => {
+  const k = keys();
+  const b = "arn:aws:s3:::acme-logs";
+  const r = "arn:aws:iam::111122223333:role/app";
+  const sg = "arn:aws:ec2:us-east-1:111122223333:security-group/*";
+  const effects: EffectSpec[] = [
+    { action: "s3:CreateBucket", resources: [b], maxCount: 1 },
+    { action: "s3:PutBucketPublicAccessBlock", resources: [b], maxCount: 1 },
+    { action: "iam:CreateRole", resources: [r], maxCount: 1 },
+    { action: "iam:PutRolePolicy", resources: [r], maxCount: 1 },
+    { action: "ec2:CreateSecurityGroup", resources: [sg], maxCount: 1, newResourcesOnly: true },
+    { action: "ec2:AuthorizeSecurityGroupIngress", resources: [sg], maxCount: 1, newResourcesOnly: true },
+  ];
+  const p = buildSessionPolicy(approved(effects, k).contract);
+  const granted = new Set<string>();
+  for (const st of p.Statement.filter((s) => s.Effect === "Allow" && !s.Sid)) for (const a of st.Action) for (const res of st.Resource!) granted.add(`${a} ${res}`);
+  const expected = new Set<string>();
+  for (const e of effects) for (const res of [...e.resources, ...(lookupAction(e.action)!.supportingResources ?? [])]) expected.add(`${e.action} ${res}`);
+  assert.deepEqual([...granted].sort(), [...expected].sort());
+  // and it is smaller: bucket and role actions each share one statement
+  assert.equal(p.Statement.filter((s) => s.Effect === "Allow" && !s.Sid).length, 4);
 });
