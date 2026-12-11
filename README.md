@@ -81,6 +81,14 @@ Exit codes: `0` ok, `1` violations or failed verification, `2` usage/runtime err
 3. It prints a verdict per scenario after CloudTrail delivers (5-15 min) and exits `0` only if every scenario was classified as expected.
 4. `terraform destroy` with the same `-var` flags when you are done.
 
+### IAM negative test
+
+`experiments/live-aws/iam-negative.ts` checks that a policy wider than the approved one is caught. Under one
+contract that pins the exact trust and permissions documents of a throwaway role, it creates the role, puts a
+wider policy (`s3:*`), then the approved one, and deletes both. AWS allows the wider policy (a session policy
+cannot see policy contents); the reconcile must report it as `unattested` while the four approved calls match.
+Same prerequisites and environment variables as `run.ts`.
+
 ### Results (2026-12-11, ap-south-1, Terraform AWS provider 6.75.0)
 
 All four scenarios were classified as expected, with real STS, S3 and CloudTrail:
