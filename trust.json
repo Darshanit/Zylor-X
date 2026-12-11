@@ -1,0 +1,9 @@
+{
+  "keys": [
+    {
+      "keyId": "11049c5b0321bb44a0f4651bfb243a766d759be0d603a9ac965c51fb03406949",
+      "role": "approver",
+      "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAcAKZE0cWHf8EyHqX7E08af4PCSDP0K6LHYE0DmwulgQ=\n-----END PUBLIC KEY-----\n"
+    }
+  ]
+}
