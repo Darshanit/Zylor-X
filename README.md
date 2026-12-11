@@ -104,8 +104,8 @@ Same prerequisites and environment variables as `run.ts`.
 `experiments/live-aws/sg-negative.ts` checks that AWS itself refuses calls outside the change. Under one contract
 with a `changeId`, it creates a security group tagged `zylorx-change=<changeId>`, tries to create a second group
 without the tag, adds the approved rule to its own group, tries the same rule on the default VPC's existing
-`default` group, and deletes its group. Both out-of-contract calls must fail with AccessDenied (and appear as
-`attempted-denied`), while the three approved calls match. If either is ever allowed, the test undoes it with
+`default` group, and deletes its group. Both out-of-contract calls must be refused by AWS (EC2 reports `UnauthorizedOperation`) and appear as
+`attempted-denied`, while the three approved calls match. If either is ever allowed, the test undoes it with
 your own credentials and fails. Same prerequisites and environment variables as `run.ts`.
 
 ### Results (2026-12-11, ap-south-1, Terraform AWS provider 6.75.0)
@@ -127,6 +127,19 @@ does not read `login_session` profiles yet (hashicorp/terraform-provider-aws#453
 because a session policy cannot inspect policy contents. Reconcile reported exactly one finding,
 `[critical] unattested: iam:PutRolePolicy sent a policy document … that differs from the approved one`, and the
 four approved calls (create role, approved policy, delete policy, delete role) matched.
+
+**Security-group test (`sg-negative.ts`): blocked, not just caught.** With change id `chg-4eff8fbb746f1436`:
+
+| Step | AWS outcome | Zylor-X finding |
+|---|---|---|
+| A. create a group tagged with the change id | succeeded | matched |
+| B. create a group without the tag | UnauthorizedOperation (session policy) | attempted-denied (medium) |
+| C. add the approved rule to its own group | succeeded | matched |
+| D. add the same rule to the VPC's existing `default` group | UnauthorizedOperation (session policy) | attempted-denied (high) |
+| E. delete its own group | succeeded | matched |
+
+Before tag scoping, B and D would have gone through in AWS and only been reported afterwards. `npm run live`
+ran all three tests and the cleanup found nothing left over.
 
 **Full loop through GitHub Actions** (plan → approver signature → `production` approval → scoped session runs
 `terraform apply` → CloudTrail → reconcile → signed evidence). Every run's evidence chain verified intact.
