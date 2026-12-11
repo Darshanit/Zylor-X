@@ -78,20 +78,21 @@ export interface SessionPolicyOptions {
 }
 
 export function buildSessionPolicy(contract: Contract, opts: SessionPolicyOptions = {}): IamPolicy {
-  // Effects that differ only in what the reconciler checks (documents, new-only) grant the same
-  // IAM permission, so identical statements are emitted once to save session-policy space.
-  const seenStatements = new Set<string>();
-  const statement: IamStatement[] = [];
+  // One Allow statement per distinct resource set, listing every action allowed on it. Effects that
+  // differ only in what the reconciler checks (documents, new-only) collapse into the same entry.
+  // Allow(a1 on R) + Allow(a2 on R) grants exactly what Allow([a1, a2] on R) grants, and the merged
+  // form keeps the session policy well under STS's size limit for multi-resource changes.
+  const byResources = new Map<string, { resources: string[]; actions: Set<string> }>();
   for (const e of contract.effects) {
     const spec = lookupAction(e.action);
     if (!spec) throw new Error(`unknown action ${e.action}`);
-    const st: IamStatement = { Effect: "Allow", Action: [e.action], Resource: [...new Set([...e.resources, ...(spec.supportingResources ?? [])])] };
-    const key = JSON.stringify(st);
-    if (!seenStatements.has(key)) {
-      seenStatements.add(key);
-      statement.push(st);
-    }
+    const resources = [...new Set([...e.resources, ...(spec.supportingResources ?? [])])].sort();
+    const key = JSON.stringify(resources);
+    const slot = byResources.get(key) ?? { resources, actions: new Set<string>() };
+    slot.actions.add(e.action);
+    byResources.set(key, slot);
   }
+  const statement: IamStatement[] = [...byResources.values()].map((v) => ({ Effect: "Allow" as const, Action: [...v.actions].sort(), Resource: v.resources }));
   for (const r of opts.stateObjects ?? []) {
     if (!/^arn:aws:s3:::[a-z0-9.-]+\/.+$/.test(r)) throw new Error(`state object "${r}" must be an S3 object ARN pattern like arn:aws:s3:::bucket/prefix/*`);
   }

@@ -14,7 +14,9 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test \"test/**/*.test.ts\"",
-    "cli": "tsx src/cli.ts"
+    "cli": "tsx src/cli.ts",
+    "live": "bash experiments/live-aws/run-all.sh",
+    "live:cleanup": "tsx experiments/live-aws/cleanup.ts"
   },
   "dependencies": {
     "@aws-sdk/client-cloudtrail": "^3.1185.0",
