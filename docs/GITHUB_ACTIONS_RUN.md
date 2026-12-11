@@ -97,9 +97,20 @@ node dist/cli.js trust-init --add approver=$HOME/zylorx-keys/approver.key.json -
    then polls CloudTrail for up to 20 minutes. Expected result: `CLEAN: 2 matched, 0 unattested,
    0 attempted-denied, 0 orphaned`. The `evidence` artifact holds `evidence.jsonl` and `reconcile-report.json`.
 
-## 5. Clean up (laptop)
+## 5. Tear down the demo bucket through a contract
 
-Remove the demo bucket first (its state lives in the state bucket), then the AWS side:
+Deleting is a change too, so it can go through the same loop:
+
+1. **Actions → contract-plan → Run workflow** with **destroy** ticked and an intent such as
+   `remove the zylorx demo bucket`. Expect two effects on the demo bucket: `s3:PutBucketPublicAccessBlock`
+   (AWS uses this permission to remove the block) and `s3:DeleteBucket` (risk: critical).
+2. Review, sign and merge exactly as in section 4, then run **contract-apply** with the new contract and run id.
+3. Expected result: `CLEAN: 2 matched`. CloudTrail records the two calls as `DeleteBucketPublicAccessBlock`
+   and `DeleteBucket`.
+
+## 6. Clean up (laptop)
+
+If the demo bucket still exists, remove it first (its state lives in the state bucket), then the AWS side:
 
 ```bash
 export AWS_PROFILE=zylorx
@@ -112,8 +123,6 @@ terraform destroy -var region=ap-south-1 -var github_repo=Darshanit/Zylor-X \
 ```
 
 These deletes run as `darshan-admin`, not through `ec-target`, so they never show up as findings.
-Deleting the bucket through a contract is not supported yet: `aws_s3_bucket_public_access_block`
-deletes are not mapped to a cataloged action.
 
 ## Why scoped sessions can read
 

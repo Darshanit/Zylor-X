@@ -34,6 +34,25 @@ test("maps creates, deletes and replaces to catalog actions with counts", () => 
   assert.equal(r.contract.source?.planSha256, "abc");
 });
 
+test("destroying a bucket and its public access block maps to two exact effects", () => {
+  const plan: TfPlan = {
+    resource_changes: [
+      rc("aws_s3_bucket_public_access_block.demo", "aws_s3_bucket_public_access_block", ["delete"], { bucket: "demo-b" }, null),
+      rc("aws_s3_bucket.demo", "aws_s3_bucket", ["delete"], { bucket: "demo-b" }, null),
+    ],
+  };
+  const r = contractFromPlan(plan, opts);
+  assert.deepEqual(
+    r.contract.effects.map((e) => [e.action, e.resources, e.maxCount]).sort(),
+    [
+      ["s3:DeleteBucket", ["arn:aws:s3:::demo-b"], 1],
+      ["s3:PutBucketPublicAccessBlock", ["arn:aws:s3:::demo-b"], 1],
+    ],
+  );
+  assert.deepEqual(r.unsupported, []);
+  assert.deepEqual(r.broad, []);
+});
+
 test("unsupported operations are reported, never silently dropped", () => {
   const plan: TfPlan = {
     resource_changes: [

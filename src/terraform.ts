@@ -81,6 +81,8 @@ const RULES: Record<string, Rule> = {
   aws_s3_bucket_public_access_block: {
     create: (c) => one("s3:PutBucketPublicAccessBlock", bucket(c, "after")),
     update: (c) => one("s3:PutBucketPublicAccessBlock", bucket(c, "after")),
+    // Removing the block uses the same IAM permission (see the catalog entry).
+    delete: (c) => one("s3:PutBucketPublicAccessBlock", bucket(c, "before")),
   },
   aws_instance: {
     create: (c) => one("ec2:RunInstances", { resource: `arn:aws:ec2:${c.region}:${c.account}:instance/*`, broad: true }),
