@@ -7,10 +7,43 @@ import { sessionNameFor, verifyContract } from "./contract.js";
 import type { EvidenceLog } from "./evidence.js";
 import type { Contract, SignedContract, TrustStore } from "./types.js";
 
+export interface IamStatement {
+  Sid?: string;
+  Effect: "Allow" | "Deny";
+  Action: string[];
+  Resource?: string[];
+  NotResource?: string[];
+}
+
 export interface IamPolicy {
   Version: "2012-10-17";
-  Statement: { Effect: "Allow"; Action: string[]; Resource: string[] }[];
+  Statement: IamStatement[];
 }
+
+/**
+ * Read-only actions every scoped session gets, so tools like Terraform can refresh what they
+ * change. Reads never mutate anything and the reconciler ignores them. S3 object reads are
+ * excluded below: reading bucket settings is fine, reading bucket contents is not.
+ */
+export const READ_ONLY_ACTIONS = [
+  "s3:Get*",
+  "s3:List*",
+  "ec2:Describe*",
+  "iam:Get*",
+  "iam:List*",
+  "lambda:Get*",
+  "lambda:List*",
+  "rds:Describe*",
+  "rds:List*",
+  "kms:Describe*",
+  "kms:Get*",
+  "kms:List*",
+  "dynamodb:Describe*",
+  "dynamodb:List*",
+];
+
+/** Object-level actions a session needs on the Terraform state (state file and lock file). */
+export const STATE_ACTIONS = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"];
 
 export interface AssumeRoleInput {
   RoleArn: string;
@@ -36,8 +69,16 @@ export const MAX_POLICY_CHARS = 2048;
 /** STS minimum DurationSeconds. */
 export const MIN_DURATION_SECONDS = 900;
 
-export function buildSessionPolicy(contract: Contract): IamPolicy {
-  const statement = contract.effects.map((e) => {
+export interface SessionPolicyOptions {
+  /**
+   * S3 object ARN patterns for Terraform state (e.g. "arn:aws:s3:::my-state/app/*"). S3 object
+   * calls are CloudTrail data events, so they never reach the reconciler's management-event feed.
+   */
+  stateObjects?: string[];
+}
+
+export function buildSessionPolicy(contract: Contract, opts: SessionPolicyOptions = {}): IamPolicy {
+  const statement: IamStatement[] = contract.effects.map((e) => {
     const spec = lookupAction(e.action);
     if (!spec) throw new Error(`unknown action ${e.action}`);
     return {
@@ -46,10 +87,21 @@ export function buildSessionPolicy(contract: Contract): IamPolicy {
       Resource: [...new Set([...e.resources, ...(spec.supportingResources ?? [])])],
     };
   });
+  for (const r of opts.stateObjects ?? []) {
+    if (!/^arn:aws:s3:::[a-z0-9.-]+\/.+$/.test(r)) throw new Error(`state object "${r}" must be an S3 object ARN pattern like arn:aws:s3:::bucket/prefix/*`);
+  }
+  statement.push({ Sid: "ReadOnly", Effect: "Allow", Action: READ_ONLY_ACTIONS, Resource: ["*"] });
+  const state = opts.stateObjects ?? [];
+  if (state.length > 0) statement.push({ Sid: "TerraformState", Effect: "Allow", Action: STATE_ACTIONS, Resource: state });
+  statement.push(
+    state.length > 0
+      ? { Sid: "NoObjectReads", Effect: "Deny", Action: ["s3:GetObject*"], NotResource: state }
+      : { Sid: "NoObjectReads", Effect: "Deny", Action: ["s3:GetObject*"], Resource: ["*"] },
+  );
   return { Version: "2012-10-17", Statement: statement };
 }
 
-export interface IssueOptions {
+export interface IssueOptions extends SessionPolicyOptions {
   now?: Date;
   durationSeconds?: number;
   evidence?: EvidenceLog;
@@ -76,7 +128,7 @@ export async function issueCredentials(
     throw new Error(`contract rejected: ${verdict.errors.join("; ")}`);
   }
 
-  const policy = buildSessionPolicy(signed.contract);
+  const policy = buildSessionPolicy(signed.contract, opts.stateObjects ? { stateObjects: opts.stateObjects } : {});
   const policyJson = JSON.stringify(policy);
   if (policyJson.length > MAX_POLICY_CHARS) {
     throw new Error(`session policy is ${policyJson.length} chars (limit ${MAX_POLICY_CHARS}); split the change into several contracts`);

@@ -95,6 +95,11 @@ CloudTrail `LookupEvents` returned the events within about 2 minutes. The signed
 Credentials came from `aws login` through a `credential_process` profile, because the Terraform AWS provider
 does not read `login_session` profiles yet (hashicorp/terraform-provider-aws#45316).
 
+## Running it through GitHub Actions
+
+`contract-plan` and `contract-apply` run the same loop with a human approval gate (the `production`
+environment) and Terraform state in S3. Setup and a step-by-step run: [docs/GITHUB_ACTIONS_RUN.md](docs/GITHUB_ACTIONS_RUN.md).
+
 ## Known limits (read before relying on it)
 
 - **Management events only.** CloudTrail `LookupEvents` does not return S3 object-level or other data events; the catalog is deliberately management-plane only. Covering data events needs a trail plus an S3 log reader.

@@ -21,12 +21,33 @@ function mockSts() {
   return { sts, calls };
 }
 
-test("session policy allows exactly the contract's actions", () => {
+test("session policy allows exactly the contract's mutating actions, plus reads", () => {
   const k = keys();
   const p = buildSessionPolicy(approved(effects, k).contract);
-  assert.deepEqual(p.Statement.map((s) => s.Action), [["s3:CreateBucket"], ["ec2:RunInstances"]]);
-  assert.deepEqual(p.Statement[0]!.Resource, ["arn:aws:s3:::acme-logs"]);
-  assert.ok(p.Statement[1]!.Resource.includes("arn:aws:ec2:*:*:subnet/*")); // RunInstances needs supporting resources
+  const allows = p.Statement.filter((s) => s.Effect === "Allow" && s.Sid !== "ReadOnly");
+  assert.deepEqual(allows.map((s) => s.Action), [["s3:CreateBucket"], ["ec2:RunInstances"]]);
+  assert.deepEqual(allows[0]!.Resource, ["arn:aws:s3:::acme-logs"]);
+  assert.ok(allows[1]!.Resource!.includes("arn:aws:ec2:*:*:subnet/*")); // RunInstances needs supporting resources
+  // every action in the read-only statement is a read
+  const ro = p.Statement.find((s) => s.Sid === "ReadOnly")!;
+  assert.ok(ro.Action.every((a) => /:(Get|List|Describe)\*$/.test(a)));
+  // bucket contents stay unreadable
+  assert.deepEqual(p.Statement.at(-1), { Sid: "NoObjectReads", Effect: "Deny", Action: ["s3:GetObject*"], Resource: ["*"] });
+});
+
+test("session policy can include Terraform state objects and still blocks other object reads", () => {
+  const k = keys();
+  const state = ["arn:aws:s3:::acme-tfstate/app/*"];
+  const p = buildSessionPolicy(approved(effects, k).contract, { stateObjects: state });
+  assert.deepEqual(p.Statement.find((s) => s.Sid === "TerraformState"), {
+    Sid: "TerraformState",
+    Effect: "Allow",
+    Action: ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+    Resource: state,
+  });
+  assert.deepEqual(p.Statement.at(-1), { Sid: "NoObjectReads", Effect: "Deny", Action: ["s3:GetObject*"], NotResource: state });
+  assert.throws(() => buildSessionPolicy(approved(effects, k).contract, { stateObjects: ["*"] }), /S3 object ARN/);
+  assert.throws(() => buildSessionPolicy(approved(effects, k).contract, { stateObjects: ["arn:aws:s3:::acme-tfstate"] }), /S3 object ARN/);
 });
 
 test("issues credentials bound to the contract session and logs evidence", async () => {

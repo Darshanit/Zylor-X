@@ -62,6 +62,16 @@ locals {
     "iam:CreateRole", "iam:AttachRolePolicy", "iam:PutRolePolicy",
     "lambda:UpdateFunctionCode", "rds:DeleteDBInstance", "kms:ScheduleKeyDeletion", "dynamodb:DeleteTable",
   ]
+
+  # Reads Terraform needs to refresh what it changes. Must match READ_ONLY_ACTIONS in src/broker.ts.
+  read_only_actions = [
+    "s3:Get*", "s3:List*", "ec2:Describe*", "iam:Get*", "iam:List*", "lambda:Get*", "lambda:List*",
+    "rds:Describe*", "rds:List*", "kms:Describe*", "kms:Get*", "kms:List*", "dynamodb:Describe*", "dynamodb:List*",
+  ]
+
+  state_bucket      = "zylorx-tfstate-${local.account_id}-${var.region}"
+  state_bucket_arn  = "arn:aws:s3:::${local.state_bucket}"
+  state_objects_arn = "${local.state_bucket_arn}/app/*" # infra/app keeps its state and lock file under app/
 }
 
 # ---------------------------------------------------------------- broker (GitHub OIDC)
@@ -153,6 +163,23 @@ data "aws_iam_policy_document" "target_ceiling" {
     actions   = local.catalog_actions
     resources = ["*"]
   }
+  # Reads let Terraform refresh resources. Session policies grant the same list.
+  statement {
+    sid       = "ReadOnly"
+    actions   = local.read_only_actions
+    resources = ["*"]
+  }
+  statement {
+    sid       = "TerraformState"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = [local.state_objects_arn]
+  }
+  statement {
+    sid           = "NoObjectReads"
+    effect        = "Deny"
+    actions       = ["s3:GetObject*"]
+    not_resources = [local.state_objects_arn]
+  }
   # RunInstances also needs these supporting actions; the broker adds the matching resources to the session policy.
   statement {
     sid       = "IamPassRoleForInstances"
@@ -170,6 +197,108 @@ resource "aws_iam_role_policy" "target" {
   name   = "catalog-ceiling"
   role   = aws_iam_role.target.id
   policy = data.aws_iam_policy_document.target_ceiling.json
+}
+
+# ---------------------------------------------------------------- plan role (GitHub OIDC, main branch only)
+
+data "aws_iam_policy_document" "plan_trust" {
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+    principals {
+      type        = "Federated"
+      identifiers = [local.oidc_provider_arn]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = ["repo:${var.github_repo}:ref:refs/heads/main"]
+    }
+  }
+}
+
+resource "aws_iam_role" "plan" {
+  name                 = "zylorx-plan"
+  assume_role_policy   = data.aws_iam_policy_document.plan_trust.json
+  max_session_duration = 3600
+}
+
+# Planning only reads, plus the state lock file it writes while planning.
+data "aws_iam_policy_document" "plan_permissions" {
+  statement {
+    sid       = "ReadOnly"
+    actions   = local.read_only_actions
+    resources = ["*"]
+  }
+  statement {
+    sid       = "TerraformState"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = [local.state_objects_arn]
+  }
+  statement {
+    sid           = "NoObjectReads"
+    effect        = "Deny"
+    actions       = ["s3:GetObject*"]
+    not_resources = [local.state_objects_arn]
+  }
+}
+
+resource "aws_iam_role_policy" "plan" {
+  name   = "plan"
+  role   = aws_iam_role.plan.id
+  policy = data.aws_iam_policy_document.plan_permissions.json
+}
+
+# ---------------------------------------------------------------- Terraform state for infra/app
+
+resource "aws_s3_bucket" "state" {
+  # force_destroy lets `terraform destroy` remove the bucket with its state versions in it.
+  # This is an experiment account; set it to false for anything you care about.
+  bucket        = local.state_bucket
+  force_destroy = true
+}
+
+resource "aws_s3_bucket_versioning" "state" {
+  bucket = aws_s3_bucket.state.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "state" {
+  bucket                  = aws_s3_bucket.state.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+data "aws_iam_policy_document" "state_bucket" {
+  statement {
+    sid       = "TlsOnly"
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = [aws_s3_bucket.state.arn, "${aws_s3_bucket.state.arn}/*"]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "state" {
+  bucket     = aws_s3_bucket.state.id
+  policy     = data.aws_iam_policy_document.state_bucket.json
+  depends_on = [aws_s3_bucket_public_access_block.state]
 }
 
 # ---------------------------------------------------------------- optional long-term trail
@@ -238,4 +367,17 @@ output "broker_role_arn" {
 
 output "target_role_arn" {
   value = aws_iam_role.target.arn
+}
+
+output "plan_role_arn" {
+  value = aws_iam_role.plan.arn
+}
+
+output "state_bucket" {
+  value = aws_s3_bucket.state.id
+}
+
+output "state_object_arn" {
+  description = "Pass to `zylorx issue --state-object` so scoped sessions can use infra/app's state."
+  value       = local.state_objects_arn
 }

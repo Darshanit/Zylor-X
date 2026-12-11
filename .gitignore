@@ -9,3 +9,6 @@ coverage/
 *.tfstate
 *.tfstate.*
 tfplan
+
+# Signing keys (keep them outside the repo)
+*.key.json
