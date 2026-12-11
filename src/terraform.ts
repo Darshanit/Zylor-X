@@ -83,6 +83,13 @@ const role = (c: Ctx, field = "role") =>
   known(c.after[field], c.unknown[field], (v) => `arn:aws:iam::${c.account}:role/${v}`, `arn:aws:iam::${c.account}:role/*`);
 const sgId = (c: Ctx) =>
   known(c.after.security_group_id, c.unknown.security_group_id, (v) => `arn:aws:ec2:${c.region}:${c.account}:security-group/${v}`, `arn:aws:ec2:${c.region}:${c.account}:security-group/*`);
+/**
+ * The two default-egress removals Terraform makes after CreateSecurityGroup, exactly as the provider
+ * sends them (protocol -1, ports 0-0), one per IP family. Observed in CloudTrail on 2026-12-11.
+ */
+const allTraffic = (v4: string[], v6: string[]) =>
+  documentHash(ingressDocument([{ protocol: "-1", fromPort: 0, toPort: 0, cidrIpv4: v4, cidrIpv6: v6, groups: [], prefixLists: [] }]))!;
+const DEFAULT_EGRESS = [allTraffic(["0.0.0.0/0"], []), allTraffic([], ["::/0"])];
 const sgArnOf = (c: Ctx, id: unknown) => `arn:aws:ec2:${c.region}:${c.account}:security-group/${id}`;
 /** A group created in this same plan has no id yet: pin calls to "groups this session creates". */
 const newSg = (c: Ctx, action: string): Mapped => ({ action, resource: `arn:aws:ec2:${c.region}:${c.account}:security-group/*`, newOnly: true });
@@ -137,7 +144,7 @@ const RULES: Record<string, Rule> = {
   aws_security_group: {
     // Terraform's provider also revokes AWS's default allow-all egress rule right after creating a
     // group. The plan doesn't show that call, but it happens, so the contract has to cover it.
-    create: (c) => [newSg(c, "ec2:CreateSecurityGroup"), newSg(c, "ec2:RevokeSecurityGroupEgress")],
+    create: (c) => [newSg(c, "ec2:CreateSecurityGroup"), ...DEFAULT_EGRESS.map((doc) => ({ ...newSg(c, "ec2:RevokeSecurityGroupEgress"), doc }))],
     delete: (c) => [{ action: "ec2:DeleteSecurityGroup", resource: sgArnOf(c, c.before.id) }],
   },
   aws_vpc_security_group_ingress_rule: {

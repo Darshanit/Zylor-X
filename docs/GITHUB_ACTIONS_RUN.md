@@ -79,13 +79,14 @@ node dist/cli.js trust-init --add approver=$HOME/zylorx-keys/approver.key.json -
 ## 4. Run it
 
 1. **Actions → contract-plan → Run workflow** (or `gh workflow run contract-plan.yml -f intent="..."`).
-   The run summary shows the draft contract and the run id. Expect seven effects:
+   The run summary shows the draft contract and the run id. Expect eight effects:
    - `s3:CreateBucket` and `s3:PutBucketPublicAccessBlock` on `arn:aws:s3:::zylorx-demo-667961682170-ap-south-1`
    - `iam:CreateRole` and `iam:PutRolePolicy` on `arn:aws:iam::667961682170:role/zylorx-demo-ap-south-1`,
      each with a `documentSha256`
-   - `ec2:CreateSecurityGroup`, `ec2:RevokeSecurityGroupEgress` (Terraform removes AWS's default
-     allow-all egress rule) and `ec2:AuthorizeSecurityGroupIngress` (with a `documentSha256` for the rule),
-     all on `security-group/*` with `newResourcesOnly: true`
+   - `ec2:CreateSecurityGroup`, two `ec2:RevokeSecurityGroupEgress` (Terraform removes AWS's default
+     allow-all egress once for IPv4 `0.0.0.0/0` and once for IPv6 `::/0`, even when there is no IPv6 rule;
+     each is pinned to its exact rule) and `ec2:AuthorizeSecurityGroupIngress` (with a `documentSha256`
+     for the rule), all on `security-group/*` with `newResourcesOnly: true`
 
    The contract expires 4 hours after the plan.
 2. **Review and sign** (laptop):
@@ -105,7 +106,7 @@ node dist/cli.js trust-init --add approver=$HOME/zylorx-keys/approver.key.json -
 3. **Actions → contract-apply → Run workflow** with `signed_contract` = `contracts/<id>.signed.json`
    and `plan_run_id` = the plan run id. Approve the deployment when GitHub asks.
 4. The job applies with the scoped session (the log prints an `assumed-role/ec-target/ec-...` ARN),
-   then polls CloudTrail for up to 20 minutes. Expected result: `CLEAN: 7 matched, 0 unattested,
+   then polls CloudTrail for up to 20 minutes. Expected result: `CLEAN: 8 matched, 0 unattested,
    0 attempted-denied, 0 orphaned`. IAM events are read from us-east-1, where CloudTrail records them. The `evidence` artifact holds `evidence.jsonl` and `reconcile-report.json`.
 
 ## 5. Tear down infra/app through a contract

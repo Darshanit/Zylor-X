@@ -166,6 +166,12 @@ test("a new security group with an ingress rule: hidden egress revoke covered, p
     assert.equal(e.maxCount, 1);
   }
   assert.equal(by["ec2:AuthorizeSecurityGroupIngress"]!.documentSha256, documentHash(HTTPS_10));
+  // Terraform removes the default egress twice, once per IP family; each removal is pinned to its exact rule
+  const allTraffic = (v4: string[], v6: string[]) =>
+    documentHash(ingressDocument([{ protocol: "-1", fromPort: 0, toPort: 0, cidrIpv4: v4, cidrIpv6: v6, groups: [], prefixLists: [] }]));
+  const revokes = r.contract.effects.filter((e) => e.action === "ec2:RevokeSecurityGroupEgress");
+  assert.deepEqual(revokes.map((e) => e.documentSha256).sort(), [allTraffic(["0.0.0.0/0"], []), allTraffic([], ["::/0"])].sort());
+  assert.equal(r.contract.effects.length, 4);
   assert.deepEqual(r.broad, []);
   assert.deepEqual(r.unsupported, []);
 });
