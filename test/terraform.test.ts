@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { contractFromPlan, type TfPlan } from "../src/terraform.js";
+import { documentHash } from "../src/catalog.js";
 import { verifyContract, signContract } from "../src/contract.js";
 import { ACCOUNT, REGION, ROLE_ARN, keys } from "./helpers.js";
 
@@ -13,7 +14,7 @@ test("maps creates, deletes and replaces to catalog actions with counts", () => 
   const plan: TfPlan = {
     resource_changes: [
       rc("aws_s3_bucket.logs", "aws_s3_bucket", ["create"], null, { bucket: "acme-logs" }),
-      rc("aws_s3_bucket_policy.logs", "aws_s3_bucket_policy", ["create"], null, { bucket: "acme-logs" }),
+      rc("aws_s3_bucket_policy.logs", "aws_s3_bucket_policy", ["create"], null, { bucket: "acme-logs", policy: '{"Version":"2012-10-17","Statement":[]}' }),
       rc("aws_instance.a[0]", "aws_instance", ["create"], null, {}, { id: true }),
       rc("aws_instance.a[1]", "aws_instance", ["create"], null, {}, { id: true }),
       rc("aws_instance.old", "aws_instance", ["delete"], { id: "i-123" }, null),
@@ -57,11 +58,11 @@ test("unsupported operations are reported, never silently dropped", () => {
   const plan: TfPlan = {
     resource_changes: [
       rc("aws_sqs_queue.q", "aws_sqs_queue", ["create"], null, {}),
-      rc("aws_iam_role.r", "aws_iam_role", ["delete"], { name: "r" }, null),
+      rc("aws_iam_user.u", "aws_iam_user", ["delete"], { name: "u" }, null),
     ],
   };
   const r = contractFromPlan(plan, opts);
-  assert.deepEqual(r.unsupported.map((u) => u.address), ["aws_sqs_queue.q", "aws_iam_role.r"]);
+  assert.deepEqual(r.unsupported.map((u) => u.address), ["aws_sqs_queue.q", "aws_iam_user.u"]);
   assert.equal(r.contract.effects.length, 0);
 });
 
@@ -90,4 +91,51 @@ test("a generated contract can be signed and verified", () => {
   const plan: TfPlan = { resource_changes: [rc("aws_s3_bucket.b", "aws_s3_bucket", ["create"], null, { bucket: "acme-b" })] };
   const s = signContract(signContract(contractFromPlan(plan, opts).contract, k.requester, "requester"), k.approver, "approver");
   assert.ok(verifyContract(s, k.trust).ok);
+});
+
+test("IAM role and inline policy bind the exact policy documents", () => {
+  const trust = { Version: "2012-10-17", Statement: [{ Effect: "Allow", Principal: { Service: "ec2.amazonaws.com" }, Action: "sts:AssumeRole" }] };
+  const perms = { Version: "2012-10-17", Statement: [{ Effect: "Allow", Action: "s3:ListAllMyBuckets", Resource: "*" }] };
+  const plan: TfPlan = {
+    resource_changes: [
+      rc("aws_iam_role.demo", "aws_iam_role", ["create"], null, { name: "demo", assume_role_policy: JSON.stringify(trust) }),
+      rc("aws_iam_role_policy.a", "aws_iam_role_policy", ["create"], null, { role: "demo", policy: JSON.stringify(perms) }),
+      rc("aws_iam_role_policy.b", "aws_iam_role_policy", ["create"], null, { role: "demo", policy: JSON.stringify({ ...perms, Statement: [] }) }),
+    ],
+  };
+  const r = contractFromPlan(plan, opts);
+  const create = r.contract.effects.find((e) => e.action === "iam:CreateRole")!;
+  assert.deepEqual(create.resources, [`arn:aws:iam::${ACCOUNT}:role/demo`]);
+  assert.equal(create.documentSha256, documentHash(trust));
+  // different documents never share an effect
+  const puts = r.contract.effects.filter((e) => e.action === "iam:PutRolePolicy");
+  assert.equal(puts.length, 2);
+  assert.ok(puts.some((e) => e.documentSha256 === documentHash(perms) && e.maxCount === 1));
+  assert.deepEqual(r.broad, []);
+  assert.deepEqual(r.unsupported, []);
+});
+
+test("a policy document unknown at plan time cannot be pinned and is reported as broad", () => {
+  const plan: TfPlan = { resource_changes: [rc("aws_iam_role_policy.p", "aws_iam_role_policy", ["create"], null, { role: "demo" }, { policy: true })] };
+  const r = contractFromPlan(plan, opts);
+  assert.equal(r.contract.effects[0]!.documentSha256, undefined);
+  assert.deepEqual(r.broad, ["aws_iam_role_policy.p"]);
+});
+
+test("destroying an IAM role and its inline policy maps to DeleteRolePolicy + DeleteRole", () => {
+  const plan: TfPlan = {
+    resource_changes: [
+      rc("aws_iam_role_policy.a", "aws_iam_role_policy", ["delete"], { role: "demo", policy: "{}" }, null),
+      rc("aws_iam_role.demo", "aws_iam_role", ["delete"], { name: "demo" }, null),
+    ],
+  };
+  const r = contractFromPlan(plan, opts);
+  assert.deepEqual(
+    r.contract.effects.map((e) => [e.action, e.resources]).sort(),
+    [
+      ["iam:DeleteRole", [`arn:aws:iam::${ACCOUNT}:role/demo`]],
+      ["iam:DeleteRolePolicy", [`arn:aws:iam::${ACCOUNT}:role/demo`]],
+    ],
+  );
+  assert.deepEqual(r.unsupported, []);
 });

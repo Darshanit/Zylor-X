@@ -67,6 +67,10 @@ export function validateEffects(effects: EffectSpec[]): string[] {
       else if (!r.startsWith("arn:")) errors.push(`${where}: resource "${r}" is not an ARN pattern`);
     }
     if (e.maxCount !== undefined && (!Number.isInteger(e.maxCount) || e.maxCount < 1)) errors.push(`${where}: maxCount must be a positive integer`);
+    if (e.documentSha256 !== undefined) {
+      if (!/^[0-9a-f]{64}$/.test(e.documentSha256)) errors.push(`${where}: documentSha256 must be 64 lowercase hex characters`);
+      if (!lookupAction(e.action)?.document) errors.push(`${where}: documentSha256 is only meaningful for actions that send a policy document`);
+    }
   }
   return errors;
 }

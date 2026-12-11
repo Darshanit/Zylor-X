@@ -178,7 +178,10 @@ async function main(argv: string[]): Promise<number> {
       if (v.live) {
         const c = signed.contract;
         const end = new Date(Math.min(Date.now(), Date.parse(c.expiresAt) + 20 * 60_000));
-        events = await fetchCloudTrailEvents({ region: c.target.region, start: new Date(Date.parse(c.notBefore) - 60_000), end });
+        // Global services (IAM) log to us-east-1 whatever region the call used, so read both.
+        const regions = [...new Set([c.target.region, "us-east-1"])];
+        const start = new Date(Date.parse(c.notBefore) - 60_000);
+        events = (await Promise.all(regions.map((region) => fetchCloudTrailEvents({ region, start, end })))).flat();
       } else {
         const raw = readJson<CloudTrailRecord[] | { Records: CloudTrailRecord[] }>(need(v.events, "events (or --live)"));
         events = Array.isArray(raw) ? raw : raw.Records;

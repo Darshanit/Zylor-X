@@ -25,6 +25,12 @@ export interface EffectSpec {
   resources: string[];
   /** Maximum number of successful calls. Omitted = unlimited. */
   maxCount?: number;
+  /**
+   * For actions that send a policy document (iam:CreateRole trust policy, iam:PutRolePolicy,
+   * s3:PutBucketPolicy): sha256 of the RFC 8785 canonical JSON of the exact document approved.
+   * A call carrying any other document does not match this effect.
+   */
+  documentSha256?: string;
 }
 
 export interface Contract {

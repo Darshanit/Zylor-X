@@ -3,9 +3,9 @@ import { test } from "node:test";
 import { CATALOG, globMatch, isReadOnlyEvent, lookupAction, lookupEvent } from "../src/catalog.js";
 import { ev } from "./helpers.js";
 
-test("catalog has 15 unique APIs", () => {
-  assert.equal(CATALOG.length, 15);
-  assert.equal(new Set(CATALOG.map((a) => a.action)).size, 15);
+test("catalog has 17 unique APIs", () => {
+  assert.equal(CATALOG.length, 17);
+  assert.equal(new Set(CATALOG.map((a) => a.action)).size, 17);
   for (const a of CATALOG) assert.ok(lookupAction(a.action) && a.eventNames.length > 0);
 });
 
@@ -31,6 +31,8 @@ test("resource extraction per API", () => {
     [{ eventSource: "iam.amazonaws.com", eventName: "CreateRole", requestParameters: { roleName: "r" } }, ["arn:aws:iam::111122223333:role/r"]],
     [{ eventSource: "iam.amazonaws.com", eventName: "AttachRolePolicy", requestParameters: { roleName: "r" } }, ["arn:aws:iam::111122223333:role/r"]],
     [{ eventSource: "iam.amazonaws.com", eventName: "PutRolePolicy", requestParameters: { roleName: "r" } }, ["arn:aws:iam::111122223333:role/r"]],
+    [{ eventSource: "iam.amazonaws.com", eventName: "DeleteRolePolicy", requestParameters: { roleName: "r" } }, ["arn:aws:iam::111122223333:role/r"]],
+    [{ eventSource: "iam.amazonaws.com", eventName: "DeleteRole", requestParameters: { roleName: "r" } }, ["arn:aws:iam::111122223333:role/r"]],
     [{ eventSource: "lambda.amazonaws.com", eventName: "UpdateFunctionCode20150331v2", requestParameters: { functionName: "fn" } }, ["arn:aws:lambda:us-east-1:111122223333:function:fn"]],
     [{ eventSource: "lambda.amazonaws.com", eventName: "UpdateFunctionCode20150331v2", requestParameters: { functionName: "arn:aws:lambda:us-east-1:111122223333:function:fn:7" } }, ["arn:aws:lambda:us-east-1:111122223333:function:fn"]],
     [{ eventSource: "rds.amazonaws.com", eventName: "DeleteDBInstance", requestParameters: { dBInstanceIdentifier: "db1" } }, ["arn:aws:rds:us-east-1:111122223333:db:db1"]],
@@ -38,7 +40,7 @@ test("resource extraction per API", () => {
     [{ eventSource: "dynamodb.amazonaws.com", eventName: "DeleteTable", requestParameters: { tableName: "t" } }, ["arn:aws:dynamodb:us-east-1:111122223333:table/t"]],
   ];
   const covered = new Set(cases.map(([p]) => lookupEvent(ev(p, s))!.action));
-  assert.equal(covered.size, 15); // every cataloged API has at least one case
+  assert.equal(covered.size, 17); // every cataloged API has at least one case
   // removing a public access block is authorized (and attested) as s3:PutBucketPublicAccessBlock
   assert.equal(lookupEvent(ev({ eventSource: "s3.amazonaws.com", eventName: "DeleteBucketPublicAccessBlock" }, s))!.action, "s3:PutBucketPublicAccessBlock");
   for (const [partial, want] of cases) {
