@@ -66,6 +66,15 @@ export function reconcile(signed: SignedContract, events: CloudTrailRecord[], op
     .filter((e) => (seen.has(e.eventID) ? false : (seen.add(e.eventID), true)))
     .sort((a, b) => Date.parse(a.eventTime) - Date.parse(b.eventTime));
 
+  // Resources this contract's own session created (e.g. a new security group's id), which
+  // newResourcesOnly effects may touch.
+  const created = new Set<string>();
+  for (const e of sorted) {
+    const spec = lookupEvent(e);
+    const inSession = (e.userIdentity?.arn ?? "").endsWith(`/${sessionName}`) || (e.userIdentity?.principalId ?? "").endsWith(`:${sessionName}`);
+    if (spec?.creates && inSession && !e.errorCode) for (const r of spec.resources(e)) created.add(r);
+  }
+
   const usage = c.effects.map(() => 0);
   const findings: Finding[] = [];
   const matched: ReconcileReport["matched"] = [];
@@ -114,8 +123,14 @@ export function reconcile(signed: SignedContract, events: CloudTrailRecord[], op
         findings.push(mk("unattested", spec.risk, e, resources, `no effect permits ${spec.action} on ${resources.join(", ")}`));
         continue;
       }
+      const foreign = resources.filter((r) => !created.has(r));
+      const ownedOk = byResource.filter(({ eff }) => !eff.newResourcesOnly || foreign.length === 0);
+      if (ownedOk.length === 0) {
+        findings.push(mk("unattested", spec.risk, e, resources, `${spec.action} touched ${foreign.join(", ")}, which this contract's session did not create`));
+        continue;
+      }
       const docHash = spec.document ? documentHash(spec.document(e)) : undefined;
-      const candidates = byResource.filter(({ eff }) => eff.documentSha256 === undefined || eff.documentSha256 === docHash);
+      const candidates = ownedOk.filter(({ eff }) => eff.documentSha256 === undefined || eff.documentSha256 === docHash);
       if (candidates.length === 0) {
         findings.push(
           mk(
@@ -124,8 +139,8 @@ export function reconcile(signed: SignedContract, events: CloudTrailRecord[], op
             e,
             resources,
             docHash
-              ? `${spec.action} sent a policy document (sha256 ${docHash.slice(0, 12)}) that differs from the approved one`
-              : `${spec.action} carried no readable policy document, so it cannot be matched to the approved one`,
+              ? `${spec.action} sent a ${spec.action.startsWith("ec2:") ? "rule set" : "policy document"} (sha256 ${docHash.slice(0, 12)}) that differs from the approved one`
+              : `${spec.action} carried no readable document, so it cannot be matched to the approved one`,
           ),
         );
         continue;

@@ -31,6 +31,12 @@ export interface EffectSpec {
    * A call carrying any other document does not match this effect.
    */
   documentSha256?: string;
+  /**
+   * The resources did not exist when the contract was approved (their ids are only known after
+   * creation), so `resources` holds a type-wide pattern. Calls under this effect may only touch
+   * resources that were created by this contract's own session; anything else is unattested.
+   */
+  newResourcesOnly?: boolean;
 }
 
 export interface Contract {

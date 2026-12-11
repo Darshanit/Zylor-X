@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { reconcile } from "../src/reconciler.js";
 import { sessionNameFor } from "../src/contract.js";
-import { documentHash } from "../src/catalog.js";
-import { approved, ev, keys } from "./helpers.js";
+import { documentHash, ingressDocument } from "../src/catalog.js";
+import { ACCOUNT, REGION, approved, ev, keys } from "./helpers.js";
 import type { EffectSpec } from "../src/types.js";
 
 const effects: EffectSpec[] = [
@@ -135,4 +135,37 @@ test("IAM policy calls match only the approved document, whatever its formatting
   assert.equal(bad.verdict, "violations");
   assert.equal(bad.findings[0]!.kind, "unattested");
   assert.match(bad.findings[0]!.reason, /differs from the approved one/);
+});
+
+test("new-resources-only effects: the session's own new group is fine, an existing group is not; rules must match", () => {
+  const sgAny = `arn:aws:ec2:${REGION}:${ACCOUNT}:security-group/*`;
+  const https10 = ingressDocument([{ protocol: "tcp", fromPort: 443, toPort: 443, cidrIpv4: ["10.0.0.0/8"], cidrIpv6: [], groups: [], prefixLists: [] }]);
+  const signed = approved(
+    [
+      { action: "ec2:CreateSecurityGroup", resources: [sgAny], maxCount: 1, newResourcesOnly: true },
+      { action: "ec2:RevokeSecurityGroupEgress", resources: [sgAny], maxCount: 1, newResourcesOnly: true },
+      { action: "ec2:AuthorizeSecurityGroupIngress", resources: [sgAny], maxCount: 2, newResourcesOnly: true, documentSha256: documentHash(https10)! },
+    ],
+    keys(),
+  );
+  const s = sessionNameFor(signed.contractHash);
+  const perm = (cidr: string, port: number) => ({ items: [{ ipProtocol: "tcp", fromPort: port, toPort: port, ipRanges: { items: [{ cidrIp: cidr }] }, ipv6Ranges: {}, groups: {}, prefixListIds: {} }] });
+  const create = ev({ eventSource: "ec2.amazonaws.com", eventName: "CreateSecurityGroup", requestParameters: { groupName: "demo" }, responseElements: { groupId: "sg-new" } }, s);
+  const revoke = ev({ eventSource: "ec2.amazonaws.com", eventName: "RevokeSecurityGroupEgress", requestParameters: { groupId: "sg-new" } }, s);
+  const okRule = ev({ eventSource: "ec2.amazonaws.com", eventName: "AuthorizeSecurityGroupIngress", requestParameters: { groupId: "sg-new", ipPermissions: perm("10.0.0.0/8", 443) } }, s);
+  const clean = reconcile(signed, [create, revoke, okRule]);
+  assert.equal(clean.verdict, "clean");
+  assert.equal(clean.matched.length, 3);
+
+  // same approved rule, but on a group that already existed (say, production): caught
+  const otherGroup = ev({ eventSource: "ec2.amazonaws.com", eventName: "AuthorizeSecurityGroupIngress", requestParameters: { groupId: "sg-prod", ipPermissions: perm("10.0.0.0/8", 443) } }, s);
+  const r1 = reconcile(signed, [create, revoke, otherGroup]);
+  assert.equal(r1.counts.unattested, 1);
+  assert.match(r1.findings[0]!.reason, /did not create/);
+
+  // right group, wider rule (SSH from anywhere): caught
+  const sshWorld = ev({ eventSource: "ec2.amazonaws.com", eventName: "AuthorizeSecurityGroupIngress", requestParameters: { groupId: "sg-new", ipPermissions: perm("0.0.0.0/0", 22) } }, s);
+  const r2 = reconcile(signed, [create, revoke, sshWorld]);
+  assert.equal(r2.counts.unattested, 1);
+  assert.match(r2.findings[0]!.reason, /rule set .* differs from the approved one/);
 });

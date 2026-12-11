@@ -6,7 +6,7 @@
  * Resource types or operations we cannot translate are reported as `unsupported`, because a
  * contract that silently omits them would make the real apply look like a violation.
  */
-import { documentHash } from "./catalog.js";
+import { documentHash, ingressDocument } from "./catalog.js";
 import { newContract } from "./contract.js";
 import type { Contract, EffectSpec } from "./types.js";
 
@@ -55,6 +55,8 @@ interface Mapped {
   broad?: boolean;
   /** sha256 of the canonical policy document the call will send, when known at plan time. */
   doc?: string;
+  /** The resource will be created by this same change, so only it (not any existing one) may be touched. */
+  newOnly?: boolean;
 }
 
 /** Use the planned value if it is known now, else fall back to a wildcard. */
@@ -81,6 +83,36 @@ const role = (c: Ctx, field = "role") =>
   known(c.after[field], c.unknown[field], (v) => `arn:aws:iam::${c.account}:role/${v}`, `arn:aws:iam::${c.account}:role/*`);
 const sgId = (c: Ctx) =>
   known(c.after.security_group_id, c.unknown.security_group_id, (v) => `arn:aws:ec2:${c.region}:${c.account}:security-group/${v}`, `arn:aws:ec2:${c.region}:${c.account}:security-group/*`);
+const sgArnOf = (c: Ctx, id: unknown) => `arn:aws:ec2:${c.region}:${c.account}:security-group/${id}`;
+/** A group created in this same plan has no id yet: pin calls to "groups this session creates". */
+const newSg = (c: Ctx, action: string): Mapped => ({ action, resource: `arn:aws:ec2:${c.region}:${c.account}:security-group/*`, newOnly: true });
+
+/** The ingress rule a aws_vpc_security_group_ingress_rule will add, hashed like CloudTrail's ipPermissions. */
+function ingressRuleDoc(a: Record<string, any>, unknown: Record<string, any>): string | undefined {
+  const fields = ["ip_protocol", "from_port", "to_port", "cidr_ipv4", "cidr_ipv6", "referenced_security_group_id", "prefix_list_id"];
+  if (fields.some((f) => unknown[f])) return undefined; // e.g. a rule that references a group created in the same plan
+  return documentHash(
+    ingressDocument([
+      {
+        protocol: a.ip_protocol ?? "",
+        fromPort: a.from_port ?? null,
+        toPort: a.to_port ?? null,
+        cidrIpv4: a.cidr_ipv4 ? [a.cidr_ipv4] : [],
+        cidrIpv6: a.cidr_ipv6 ? [a.cidr_ipv6] : [],
+        groups: a.referenced_security_group_id ? [a.referenced_security_group_id] : [],
+        prefixLists: a.prefix_list_id ? [a.prefix_list_id] : [],
+      },
+    ]),
+  );
+}
+const ingressCreate = (c: Ctx): Mapped[] => {
+  const doc = ingressRuleDoc(c.after, c.unknown);
+  const target = sgId(c);
+  const base: Mapped = target.broad
+    ? { ...newSg(c, "ec2:AuthorizeSecurityGroupIngress") } // the group is created by this same change
+    : { action: "ec2:AuthorizeSecurityGroupIngress", resource: target.resource };
+  return [{ ...base, broad: doc === undefined, ...(doc ? { doc } : {}) }];
+};
 
 type Rule = Partial<Record<Op, (c: Ctx) => Mapped[]>>;
 const RULES: Record<string, Rule> = {
@@ -103,9 +135,15 @@ const RULES: Record<string, Rule> = {
     delete: (c) => one("ec2:TerminateInstances", known(c.before.id, false, (v) => `arn:aws:ec2:${c.region}:${c.account}:instance/${v}`, `arn:aws:ec2:${c.region}:${c.account}:instance/*`)),
   },
   aws_security_group: {
-    create: (c) => one("ec2:CreateSecurityGroup", { resource: `arn:aws:ec2:${c.region}:${c.account}:security-group/*`, broad: true }),
+    // Terraform's provider also revokes AWS's default allow-all egress rule right after creating a
+    // group. The plan doesn't show that call, but it happens, so the contract has to cover it.
+    create: (c) => [newSg(c, "ec2:CreateSecurityGroup"), newSg(c, "ec2:RevokeSecurityGroupEgress")],
+    delete: (c) => [{ action: "ec2:DeleteSecurityGroup", resource: sgArnOf(c, c.before.id) }],
   },
-  aws_vpc_security_group_ingress_rule: { create: (c) => one("ec2:AuthorizeSecurityGroupIngress", sgId(c)) },
+  aws_vpc_security_group_ingress_rule: {
+    create: ingressCreate,
+    delete: (c) => [{ action: "ec2:RevokeSecurityGroupIngress", resource: sgArnOf(c, c.before.security_group_id) }],
+  },
   aws_security_group_rule: {
     create: (c) => (c.after.type === "ingress" ? one("ec2:AuthorizeSecurityGroupIngress", sgId(c)) : []),
   },
@@ -137,7 +175,7 @@ const RULES: Record<string, Rule> = {
 
 export function contractFromPlan(plan: TfPlan, opts: PlanOptions): PlanResult {
   // one effect per (action, policy document): two different documents must not share an effect
-  const byAction = new Map<string, { action: string; doc?: string; resources: Set<string>; count: number }>();
+  const byAction = new Map<string, { action: string; doc?: string; newOnly?: boolean; resources: Set<string>; count: number }>();
   const unsupported: PlanResult["unsupported"] = [];
   const broad = new Set<string>();
 
@@ -158,8 +196,8 @@ export function contractFromPlan(plan: TfPlan, opts: PlanOptions): PlanResult {
         continue;
       }
       for (const m of mapper(ctx)) {
-        const key = `${m.action}|${m.doc ?? ""}`;
-        const slot = byAction.get(key) ?? { action: m.action, ...(m.doc ? { doc: m.doc } : {}), resources: new Set<string>(), count: 0 };
+        const key = `${m.action}|${m.doc ?? ""}|${m.newOnly ? "new" : ""}`;
+        const slot = byAction.get(key) ?? { action: m.action, ...(m.doc ? { doc: m.doc } : {}), ...(m.newOnly ? { newOnly: true } : {}), resources: new Set<string>(), count: 0 };
         slot.resources.add(m.resource);
         slot.count++;
         byAction.set(key, slot);
@@ -170,7 +208,13 @@ export function contractFromPlan(plan: TfPlan, opts: PlanOptions): PlanResult {
 
   const effects: EffectSpec[] = [...byAction.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([, v]) => ({ action: v.action, resources: [...v.resources].sort(), maxCount: v.count, ...(v.doc ? { documentSha256: v.doc } : {}) }));
+    .map(([, v]) => ({
+      action: v.action,
+      resources: [...v.resources].sort(),
+      maxCount: v.count,
+      ...(v.doc ? { documentSha256: v.doc } : {}),
+      ...(v.newOnly ? { newResourcesOnly: true } : {}),
+    }));
 
   const contract = newContract({
     requester: opts.requester,
