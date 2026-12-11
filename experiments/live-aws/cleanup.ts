@@ -1,6 +1,6 @@
 /**
- * Finds (and with --delete, removes) anything the live experiments left behind: S3 buckets and IAM
- * roles whose names start with "ec-exp-". Nothing else is ever touched.
+ * Finds (and with --delete, removes) anything the live experiments left behind: S3 buckets, IAM
+ * roles and (in EC_REGION) EC2 security groups whose names start with "ec-exp-". Nothing else is ever touched.
  *
  * Run with your own admin credentials (not the experiment's scoped ones):
  *   EC_REGION=ap-south-1 npx tsx experiments/live-aws/cleanup.ts            # list only
@@ -17,6 +17,7 @@ import {
   ListRolePoliciesCommand,
   paginateListRoles,
 } from "@aws-sdk/client-iam";
+import { DeleteSecurityGroupCommand, DescribeSecurityGroupsCommand, EC2Client } from "@aws-sdk/client-ec2";
 import { DeleteBucketCommand, GetBucketLocationCommand, ListBucketsCommand, S3Client } from "@aws-sdk/client-s3";
 
 const PREFIX = "ec-exp-";
@@ -71,7 +72,26 @@ async function main() {
     }
   }
 
-  if (buckets.length + roles.length === 0) console.log(`no leftovers (nothing named ${PREFIX}*)`);
+  const ec2 = new EC2Client({ region });
+  const groups = ((await ec2.send(new DescribeSecurityGroupsCommand({ Filters: [{ Name: "group-name", Values: [`${PREFIX}*`] }] }))).SecurityGroups ?? []).filter(
+    (g) => g.GroupName?.startsWith(PREFIX),
+  );
+  for (const g of groups) {
+    if (!remove) {
+      console.log(`leftover security group: ${g.GroupName} (${g.GroupId})`);
+      left++;
+      continue;
+    }
+    try {
+      await ec2.send(new DeleteSecurityGroupCommand({ GroupId: g.GroupId }));
+      console.log(`deleted security group: ${g.GroupName} (${g.GroupId})`);
+    } catch (e) {
+      console.log(`could not delete security group ${g.GroupId}: ${(e as Error).name} (${(e as Error).message})`);
+      left++;
+    }
+  }
+
+  if (buckets.length + roles.length + groups.length === 0) console.log(`no leftovers (nothing named ${PREFIX}*)`);
   process.exit(left === 0 ? 0 : 1);
 }
 

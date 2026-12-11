@@ -25,6 +25,14 @@ export interface ApiSpec {
   document?(e: CloudTrailRecord): unknown;
   /** The call creates the resources it reports (so later calls in the same session may use them). */
   creates?: boolean;
+  /**
+   * How a newResourcesOnly effect for this action can be limited by tag in the session policy:
+   * "request" when the call creates the resource (the tag must be in the request), "resource" when
+   * it acts on an existing one (the resource must already carry the tag). Absent: not tag-scopable.
+   */
+  tagScope?: "request" | "resource";
+  /** For tagScope "request": the API name that ec2:CreateTags's ec2:CreateAction condition expects. */
+  createAction?: string;
 }
 
 /**
@@ -149,6 +157,8 @@ export const CATALOG: ApiSpec[] = [
   },
   {
     action: "ec2:CreateSecurityGroup",
+    tagScope: "request",
+    createAction: "CreateSecurityGroup",
     eventSource: "ec2.amazonaws.com",
     eventNames: ["CreateSecurityGroup"],
     risk: "medium",
@@ -158,6 +168,7 @@ export const CATALOG: ApiSpec[] = [
   },
   {
     action: "ec2:AuthorizeSecurityGroupIngress",
+    tagScope: "resource",
     eventSource: "ec2.amazonaws.com",
     eventNames: ["AuthorizeSecurityGroupIngress"],
     risk: "high",
@@ -167,6 +178,7 @@ export const CATALOG: ApiSpec[] = [
   },
   {
     action: "ec2:RevokeSecurityGroupIngress",
+    tagScope: "resource",
     eventSource: "ec2.amazonaws.com",
     eventNames: ["RevokeSecurityGroupIngress"],
     risk: "medium",
@@ -177,6 +189,7 @@ export const CATALOG: ApiSpec[] = [
     // Terraform's aws_security_group removes AWS's default allow-all egress rules right after creating a
     // group: one call for IPv4 (0.0.0.0/0) and one for IPv6 (::/0), even when there is no IPv6 rule.
     action: "ec2:RevokeSecurityGroupEgress",
+    tagScope: "resource",
     eventSource: "ec2.amazonaws.com",
     eventNames: ["RevokeSecurityGroupEgress"],
     risk: "medium",
@@ -186,6 +199,7 @@ export const CATALOG: ApiSpec[] = [
   },
   {
     action: "ec2:DeleteSecurityGroup",
+    tagScope: "resource",
     eventSource: "ec2.amazonaws.com",
     eventNames: ["DeleteSecurityGroup"],
     risk: "high",

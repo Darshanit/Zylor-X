@@ -7,7 +7,10 @@
  * contract that silently omits them would make the real apply look like a violation.
  */
 import { documentHash, ingressDocument } from "./catalog.js";
-import { newContract } from "./contract.js";
+import { CHANGE_TAG, newContract } from "./contract.js";
+
+/** Resource types whose creation is tag-scoped in the session policy when the contract has a changeId. */
+const TAG_SCOPED_CREATES = new Set(["aws_security_group"]);
 import type { Contract, EffectSpec } from "./types.js";
 
 interface TfChange {
@@ -31,6 +34,8 @@ export interface PlanOptions {
   repo?: string;
   commit?: string;
   now?: Date;
+  /** See Contract.changeId. Resources this plan creates must carry it as their zylorx-change tag. */
+  changeId?: string;
 }
 
 export interface PlanResult {
@@ -39,6 +44,11 @@ export interface PlanResult {
   unsupported: { address: string; type: string; operation: string }[];
   /** Addresses whose resource ids are unknown until apply, so a type-wide wildcard was used. */
   broad: string[];
+  /**
+   * With a changeId: new resources whose effects are tag-scoped but which the plan doesn't tag
+   * zylorx-change=<changeId>. AWS would refuse their creation under the contract.
+   */
+  untagged: string[];
 }
 
 type Op = "create" | "update" | "delete";
@@ -185,6 +195,7 @@ export function contractFromPlan(plan: TfPlan, opts: PlanOptions): PlanResult {
   const byAction = new Map<string, { action: string; doc?: string; newOnly?: boolean; resources: Set<string>; count: number }>();
   const unsupported: PlanResult["unsupported"] = [];
   const broad = new Set<string>();
+  const untagged = new Set<string>();
 
   for (const rc of plan.resource_changes ?? []) {
     if (rc.mode && rc.mode !== "managed") continue;
@@ -201,6 +212,10 @@ export function contractFromPlan(plan: TfPlan, opts: PlanOptions): PlanResult {
       if (!mapper) {
         unsupported.push({ address: rc.address, type: rc.type, operation: op });
         continue;
+      }
+      if (opts.changeId && op === "create" && TAG_SCOPED_CREATES.has(rc.type)) {
+        const tags = (ctx.after.tags_all ?? ctx.after.tags ?? {}) as Record<string, unknown>;
+        if (tags[CHANGE_TAG] !== opts.changeId) untagged.add(rc.address);
       }
       for (const m of mapper(ctx)) {
         const key = `${m.action}|${m.doc ?? ""}|${m.newOnly ? "new" : ""}`;
@@ -228,6 +243,7 @@ export function contractFromPlan(plan: TfPlan, opts: PlanOptions): PlanResult {
     target: { accountId: opts.accountId, region: opts.region, roleArn: opts.roleArn },
     intent: opts.intent,
     effects,
+    ...(opts.changeId ? { changeId: opts.changeId } : {}),
     ...(opts.ttlMinutes !== undefined ? { ttlMinutes: opts.ttlMinutes } : {}),
     ...(opts.now ? { now: opts.now } : {}),
     source: {
@@ -237,5 +253,5 @@ export function contractFromPlan(plan: TfPlan, opts: PlanOptions): PlanResult {
       ...(opts.commit ? { commit: opts.commit } : {}),
     },
   });
-  return { contract, unsupported, broad: [...broad] };
+  return { contract, unsupported, broad: [...broad], untagged: [...untagged] };
 }

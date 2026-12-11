@@ -14,9 +14,15 @@ export interface NewContractInput {
   ttlMinutes?: number;
   now?: Date;
   source?: Contract["source"];
+  changeId?: string;
 }
 
+/** Tag key Terraform writes on resources a change creates, and the broker's conditions check. */
+export const CHANGE_TAG = "zylorx-change";
+export const CHANGE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
+
 export function newContract(input: NewContractInput): Contract {
+  if (input.changeId !== undefined && !CHANGE_ID_RE.test(input.changeId)) throw new Error("changeId must be 8-64 letters, digits or dashes");
   const now = input.now ?? new Date();
   const ttl = (input.ttlMinutes ?? 60) * 60_000;
   return {
@@ -30,6 +36,7 @@ export function newContract(input: NewContractInput): Contract {
     intent: input.intent,
     effects: input.effects,
     ...(input.source ? { source: input.source } : {}),
+    ...(input.changeId ? { changeId: input.changeId } : {}),
   };
 }
 
@@ -96,6 +103,7 @@ export function verifyContract(signed: SignedContract, trust: TrustStore, opts: 
   if (c.schema !== "zylorx/v1") errors.push(`unsupported schema "${c.schema}"`);
   if (signed.contractHash !== hashContract(c)) errors.push("contractHash does not match the canonical contract (tampered)");
   errors.push(...validateEffects(c.effects));
+  if (c.changeId !== undefined && !CHANGE_ID_RE.test(c.changeId)) errors.push("changeId must be 8-64 letters, digits or dashes");
 
   const nb = Date.parse(c.notBefore);
   const exp = Date.parse(c.expiresAt);

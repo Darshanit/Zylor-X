@@ -81,7 +81,7 @@ Exit codes: `0` ok, `1` violations or failed verification, `2` usage/runtime err
 3. It prints a verdict per scenario after CloudTrail delivers (5-15 min) and exits `0` only if every scenario was classified as expected.
 4. `terraform destroy` with the same `-var` flags when you are done.
 
-To run every live check in one go (`run.ts`, then `iam-negative.ts`), with a guaranteed cleanup of anything
+To run every live check in one go (`run.ts`, `iam-negative.ts`, then `sg-negative.ts`), with a guaranteed cleanup of anything
 named `ec-exp-*` at the end, even if a check fails or you press Ctrl+C:
 
 ```
@@ -98,6 +98,15 @@ contract that pins the exact trust and permissions documents of a throwaway role
 wider policy (`s3:*`), then the approved one, and deletes both. AWS allows the wider policy (a session policy
 cannot see policy contents); the reconcile must report it as `unattested` while the four approved calls match.
 Same prerequisites and environment variables as `run.ts`.
+
+### Security-group test: blocked, not just caught
+
+`experiments/live-aws/sg-negative.ts` checks that AWS itself refuses calls outside the change. Under one contract
+with a `changeId`, it creates a security group tagged `zylorx-change=<changeId>`, tries to create a second group
+without the tag, adds the approved rule to its own group, tries the same rule on the default VPC's existing
+`default` group, and deletes its group. Both out-of-contract calls must fail with AccessDenied (and appear as
+`attempted-denied`), while the three approved calls match. If either is ever allowed, the test undoes it with
+your own credentials and fails. Same prerequisites and environment variables as `run.ts`.
 
 ### Results (2026-12-11, ap-south-1, Terraform AWS provider 6.75.0)
 
@@ -150,7 +159,7 @@ environment) and Terraform state in S3. Setup and a step-by-step run: [docs/GITH
 - **Session policy size.** STS caps a session policy at 2,048 characters. Actions on the same resources share one statement (the demo's 8-effect create is about 1,250 characters), but contracts touching many distinct resources can still exceed it; `issue` refuses them, so split the change.
 - **Terraform side effects.** Some resources call extra APIs that the plan doesn't show (for example `aws_security_group` revoking AWS's default egress rule, which is now mapped). Unmapped ones are denied by the session policy and show up as `attempted-denied`; widen the catalog deliberately rather than loosening contracts.
 - **Policy and rule contents are checked after the fact.** Effects that send a policy document (`iam:CreateRole`, `iam:PutRolePolicy`, `s3:PutBucketPolicy`) or an ingress rule set (`ec2:AuthorizeSecurityGroupIngress`) carry a `documentSha256`, and reconcile flags a call with any other content. IAM cannot enforce this in the session policy, so different content is caught, not prevented.
-- **New resources are pinned after the fact.** A resource created by the change itself (a new security group) has no id at plan time, so its effects name `security-group/*` with `newResourcesOnly: true`, and reconcile flags any call that touches a group the session did not create. The session policy itself still allows those actions on any group.
+- **New security groups are pinned by tag.** A group created by the change has no id at plan time, so its effects name `security-group/*` with `newResourcesOnly: true`. When the contract has a `changeId` (the workflow always sets one), the session policy only lets the session create a group carrying the tag `zylorx-change=<changeId>` and only lets it change groups carrying that tag, so AWS blocks calls on any other group. Without a `changeId` this falls back to the after-the-fact check. Other resource types created by a change (S3 buckets, IAM roles) have names known at plan time and are pinned by exact ARN.
 - **Global services.** IAM events are recorded in us-east-1; `reconcile --live` reads the contract's region and us-east-1.
 - **Plan generator coverage.** Only the resource/operation pairs in `src/terraform.ts` are mapped. Anything else is listed as `unsupported`, and `plan` refuses to emit a contract unless `--allow-unsupported` is passed. Unknown ids at plan time (new instances, security groups) become type-wide wildcards and are reported as `broad`.
 - **Tamper evidence is not tamper proof.** Anchor the evidence head hash externally (a git tag, a ticket) to detect truncation of the tail.

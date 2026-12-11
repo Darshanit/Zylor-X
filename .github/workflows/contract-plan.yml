@@ -51,6 +51,11 @@ jobs:
             exit 1
           fi
 
+      - name: Change id
+        # Known before planning: Terraform tags the resources it creates with it, and the contract
+        # carries it so the broker can limit the session to resources with that tag.
+        run: echo "CHANGE_ID=chg-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" >> "$GITHUB_ENV"
+
       - name: Terraform plan
         working-directory: infra/app
         env:
@@ -59,7 +64,7 @@ jobs:
           mode=()
           if [ "$DESTROY" = "true" ]; then mode=(-destroy); echo "planning a TEARDOWN of infra/app"; fi
           terraform init -input=false -backend-config="bucket=$TF_STATE_BUCKET" -backend-config="region=$AWS_REGION"
-          terraform plan -input=false "${mode[@]}" -var "region=$AWS_REGION" -out=../../tfplan
+          terraform plan -input=false "${mode[@]}" -var "region=$AWS_REGION" -var "change_id=$CHANGE_ID" -out=../../tfplan
           terraform show -json ../../tfplan > ../../plan.json
 
       - name: Draft contract
@@ -71,7 +76,7 @@ jobs:
           node dist/cli.js plan --plan plan.json --account "$ACCOUNT_ID" --region "$AWS_REGION" \
             --role "$TARGET_ROLE_ARN" --requester "gha:$GITHUB_REPOSITORY" --requester-kind pipeline \
             --intent "$INTENT" --ttl-minutes 240 \
-            --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --out contract.json
+            --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --change-id "$CHANGE_ID" --out contract.json
           {
             if [ "${{ inputs.destroy }}" = "true" ]; then echo "### Draft contract: TEARDOWN (expires in 4 hours)"; else echo "### Draft contract (expires in 4 hours)"; fi
             echo "Review it, then sign as approver. Plan run id: \`$GITHUB_RUN_ID\`"
