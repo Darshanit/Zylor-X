@@ -24,7 +24,7 @@ calling or whether a *plan* is compliant. This checks whether **what actually ha
 | RFC 8785 canonicalization | `src/canonical.ts` | Used for every hash and signature |
 | Ed25519 signing | `src/crypto.ts` | Node `crypto`, domain-separated per purpose |
 | Contract format, sign, verify | `src/contract.ts` | Separation of duties, 24h max lifetime, rejects over-broad or uncatalogued effects |
-| 17-API CloudTrail catalog | `src/catalog.ts` | IAM action ↔ CloudTrail event ↔ resource ARN extraction |
+| 20-API CloudTrail catalog | `src/catalog.ts` | IAM action ↔ CloudTrail event ↔ resource ARN extraction |
 | Broker | `src/broker.ts` | Verifies, builds the session policy, calls STS (injectable for tests) |
 | Terraform plan generator | `src/terraform.ts` | `terraform show -json` → draft contract; reports what it cannot cover |
 | Reconciler | `src/reconciler.ts` | Classifies CloudTrail events against the contract |
@@ -35,8 +35,8 @@ calling or whether a *plan* is compliant. This checks whether **what actually ha
 | GitHub Actions | `.github/workflows` | CI, plan-and-draft, approved apply-and-reconcile |
 | Live AWS experiment | `experiments/live-aws/run.ts` | Real STS + S3 + CloudTrail, classifies 4 scenarios |
 
-The 17 cataloged APIs: `s3:{CreateBucket,DeleteBucket,PutBucketPolicy,PutBucketPublicAccessBlock}`,
-`ec2:{RunInstances,TerminateInstances,CreateSecurityGroup,AuthorizeSecurityGroupIngress}`,
+The 20 cataloged APIs: `s3:{CreateBucket,DeleteBucket,PutBucketPolicy,PutBucketPublicAccessBlock}`,
+`ec2:{RunInstances,TerminateInstances,CreateSecurityGroup,AuthorizeSecurityGroupIngress,RevokeSecurityGroupIngress,RevokeSecurityGroupEgress,DeleteSecurityGroup}`,
 `iam:{CreateRole,AttachRolePolicy,PutRolePolicy,DeleteRolePolicy,DeleteRole}`, `lambda:UpdateFunctionCode`, `rds:DeleteDBInstance`,
 `kms:ScheduleKeyDeletion`, `dynamodb:DeleteTable`. `s3:PutBucketPublicAccessBlock` also covers removing the block
 (CloudTrail `DeleteBucketPublicAccessBlock`), because AWS authorizes both with that one IAM action.
@@ -115,8 +115,9 @@ environment) and Terraform state in S3. Setup and a step-by-step run: [docs/GITH
 - **Event delivery lag.** Reconcile after 5-15 minutes, or re-run. A clean result early is not proof; `unusedEffects` helps spot "nothing arrived yet".
 - **STS minimum is 900 s**, so credentials outlive short tasks. The reconciler window includes slack for this.
 - **Session policy size.** Large contracts exceed STS's session-policy limit and are refused; split them.
-- **Terraform side effects.** Some resources call extra APIs outside the catalog (for example `aws_security_group` revoking default egress). Those calls are denied by the session policy and show up as `attempted-denied`; widen the catalog deliberately rather than loosening contracts.
-- **Policy contents are checked after the fact.** Effects that send a policy document (`iam:CreateRole`, `iam:PutRolePolicy`, `s3:PutBucketPolicy`) carry a `documentSha256`, and reconcile flags a call with any other document. IAM cannot enforce this in the session policy, so a different document is caught, not prevented.
+- **Terraform side effects.** Some resources call extra APIs that the plan doesn't show (for example `aws_security_group` revoking AWS's default egress rule, which is now mapped). Unmapped ones are denied by the session policy and show up as `attempted-denied`; widen the catalog deliberately rather than loosening contracts.
+- **Policy and rule contents are checked after the fact.** Effects that send a policy document (`iam:CreateRole`, `iam:PutRolePolicy`, `s3:PutBucketPolicy`) or an ingress rule set (`ec2:AuthorizeSecurityGroupIngress`) carry a `documentSha256`, and reconcile flags a call with any other content. IAM cannot enforce this in the session policy, so different content is caught, not prevented.
+- **New resources are pinned after the fact.** A resource created by the change itself (a new security group) has no id at plan time, so its effects name `security-group/*` with `newResourcesOnly: true`, and reconcile flags any call that touches a group the session did not create. The session policy itself still allows those actions on any group.
 - **Global services.** IAM events are recorded in us-east-1; `reconcile --live` reads the contract's region and us-east-1.
 - **Plan generator coverage.** Only the resource/operation pairs in `src/terraform.ts` are mapped. Anything else is listed as `unsupported`, and `plan` refuses to emit a contract unless `--allow-unsupported` is passed. Unknown ids at plan time (new instances, security groups) become type-wide wildcards and are reported as `broad`.
 - **Tamper evidence is not tamper proof.** Anchor the evidence head hash externally (a git tag, a ticket) to detect truncation of the tail.

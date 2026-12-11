@@ -8,10 +8,12 @@ contract-plan (GitHub)  ->  you review + sign contract.json (laptop)  ->  PR to 
         ->  scoped STS session runs `terraform apply`  ->  CloudTrail  ->  reconcile  ->  signed evidence
 ```
 
-The change being applied is `infra/app`: an S3 bucket with its public access block, and an IAM role
-(`zylorx-demo-<region>`) with one inline policy. All four are cataloged actions, so the contract lists
-exact ARNs, and for the role it also pins the exact trust and permissions documents (see "Policy
-documents" below). Everything here is free or fractions of a cent.
+The change being applied is `infra/app`: an S3 bucket with its public access block, an IAM role
+(`zylorx-demo-<region>`) with one inline policy, and a security group (`zylorx-demo`, default VPC)
+with one ingress rule (HTTPS from 10.0.0.0/8, attached to nothing). All of them are cataloged actions,
+so the contract lists exact ARNs, pins the exact trust, permissions and ingress-rule contents (see
+"Policy documents" below), and limits the new security group's calls to the group this change creates
+(see "New resources" below). The default VPC must exist in the region (it does in new accounts). Everything here is free or fractions of a cent.
 
 Values below are for the Zylor-X account (`667961682170`, `ap-south-1`); replace them for another account.
 
@@ -77,10 +79,13 @@ node dist/cli.js trust-init --add approver=$HOME/zylorx-keys/approver.key.json -
 ## 4. Run it
 
 1. **Actions → contract-plan → Run workflow** (or `gh workflow run contract-plan.yml -f intent="..."`).
-   The run summary shows the draft contract and the run id. Expect four effects:
+   The run summary shows the draft contract and the run id. Expect seven effects:
    - `s3:CreateBucket` and `s3:PutBucketPublicAccessBlock` on `arn:aws:s3:::zylorx-demo-667961682170-ap-south-1`
    - `iam:CreateRole` and `iam:PutRolePolicy` on `arn:aws:iam::667961682170:role/zylorx-demo-ap-south-1`,
      each with a `documentSha256`
+   - `ec2:CreateSecurityGroup`, `ec2:RevokeSecurityGroupEgress` (Terraform removes AWS's default
+     allow-all egress rule) and `ec2:AuthorizeSecurityGroupIngress` (with a `documentSha256` for the rule),
+     all on `security-group/*` with `newResourcesOnly: true`
 
    The contract expires 4 hours after the plan.
 2. **Review and sign** (laptop):
@@ -100,7 +105,7 @@ node dist/cli.js trust-init --add approver=$HOME/zylorx-keys/approver.key.json -
 3. **Actions → contract-apply → Run workflow** with `signed_contract` = `contracts/<id>.signed.json`
    and `plan_run_id` = the plan run id. Approve the deployment when GitHub asks.
 4. The job applies with the scoped session (the log prints an `assumed-role/ec-target/ec-...` ARN),
-   then polls CloudTrail for up to 20 minutes. Expected result: `CLEAN: 4 matched, 0 unattested,
+   then polls CloudTrail for up to 20 minutes. Expected result: `CLEAN: 7 matched, 0 unattested,
    0 attempted-denied, 0 orphaned`. IAM events are read from us-east-1, where CloudTrail records them. The `evidence` artifact holds `evidence.jsonl` and `reconcile-report.json`.
 
 ## 5. Tear down infra/app through a contract
@@ -109,14 +114,26 @@ Deleting is a change too, so it can go through the same loop:
 
 1. Start the plan with **destroy** ticked and a teardown intent (the plan refuses an intent that says "create"):
    `gh workflow run contract-plan.yml -R Darshanit/Zylor-X -f intent="remove the zylorx demo resources" -f destroy=true`.
-   Expect four effects: `s3:PutBucketPublicAccessBlock` (AWS uses this permission to remove the block) and
-   `s3:DeleteBucket` (critical) on the bucket, `iam:DeleteRolePolicy` and `iam:DeleteRole` on the role.
+   Expect six effects: `s3:PutBucketPublicAccessBlock` (AWS uses this permission to remove the block) and
+   `s3:DeleteBucket` (critical) on the bucket, `iam:DeleteRolePolicy` and `iam:DeleteRole` on the role,
+   `ec2:RevokeSecurityGroupIngress` and `ec2:DeleteSecurityGroup` on the group's exact ARN.
 2. Review, sign and merge exactly as in section 4, then run **contract-apply** with the new contract and run id.
-3. Expected result: `CLEAN: 4 matched`.
+3. Expected result: `CLEAN: 6 matched`.
+
+## New resources
+
+A security group's id only exists once it is created, so a contract for a new group can only name
+`security-group/*`. On its own that would let the session change *any* group, a production one
+included. Effects for resources created by the same change therefore carry `newResourcesOnly: true`:
+the reconciler collects the resources the contract's own session created (here, the group id in the
+`CreateSecurityGroup` response) and flags any call under such an effect that touches anything else.
+Like policy documents, this is checked after the fact; the session policy still allows the action on
+any group.
 
 ## Policy documents
 
-For calls that carry a policy (`iam:CreateRole`'s trust policy, `iam:PutRolePolicy`, `s3:PutBucketPolicy`),
+For calls that carry a policy or a rule set (`iam:CreateRole`'s trust policy, `iam:PutRolePolicy`,
+`s3:PutBucketPolicy`, and the ports and sources of `ec2:AuthorizeSecurityGroupIngress`),
 an action and an ARN are not enough: approving "put a policy on role X" would cover any policy, including
 `Action: "*"`. So the plan step hashes the exact document Terraform will send (RFC 8785 canonical JSON,
 so formatting and key order don't matter) into the effect as `documentSha256`, and the reconciler flags

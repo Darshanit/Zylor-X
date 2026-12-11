@@ -1,5 +1,5 @@
 /**
- * CloudTrail catalog: the 17 sensitive management-plane APIs this platform can
+ * CloudTrail catalog: the 20 sensitive management-plane APIs this platform can
  * attest and reconcile. Each entry maps an IAM action to its CloudTrail event
  * and knows how to extract the affected resource ARNs from a CloudTrail record.
  *
@@ -23,6 +23,52 @@ export interface ApiSpec {
   resources(e: CloudTrailRecord): string[];
   /** For calls that send a policy document: the document from the CloudTrail record. */
   document?(e: CloudTrailRecord): unknown;
+  /** The call creates the resources it reports (so later calls in the same session may use them). */
+  creates?: boolean;
+}
+
+/**
+ * One security-group rule set in a canonical shape, so a planned rule (Terraform) and the logged
+ * call (CloudTrail) hash the same. Descriptions are ignored: they don't change who can connect.
+ */
+export interface IngressRule {
+  protocol: string;
+  fromPort: number | null;
+  toPort: number | null;
+  cidrIpv4: string[];
+  cidrIpv6: string[];
+  groups: string[];
+  prefixLists: string[];
+}
+export function ingressDocument(rules: IngressRule[]): { rules: IngressRule[] } {
+  const norm = rules.map((r) => ({
+    protocol: String(r.protocol).toLowerCase(),
+    fromPort: r.fromPort ?? null,
+    toPort: r.toPort ?? null,
+    cidrIpv4: [...r.cidrIpv4].sort(),
+    cidrIpv6: [...r.cidrIpv6].sort(),
+    groups: [...r.groups].sort(),
+    prefixLists: [...r.prefixLists].sort(),
+  }));
+  return { rules: norm.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) };
+}
+const listOf = (v: any): any[] => (Array.isArray(v) ? v : Array.isArray(v?.items) ? v.items : []);
+const num = (v: any): number | null => (v === undefined || v === null || v === "" ? null : Number(v));
+/** IngressRule list from CloudTrail's ipPermissions (either a bare array or { items: [...] }). */
+function ingressFromCloudTrail(e: CloudTrailRecord): { rules: IngressRule[] } | undefined {
+  const perms = listOf(rp(e).ipPermissions);
+  if (perms.length === 0) return undefined;
+  return ingressDocument(
+    perms.map((p) => ({
+      protocol: p.ipProtocol ?? "",
+      fromPort: num(p.fromPort),
+      toPort: num(p.toPort),
+      cidrIpv4: listOf(p.ipRanges).map((r) => r.cidrIp).filter(Boolean),
+      cidrIpv6: listOf(p.ipv6Ranges).map((r) => r.cidrIpv6).filter(Boolean),
+      groups: listOf(p.groups).map((g) => g.groupId).filter(Boolean),
+      prefixLists: listOf(p.prefixListIds).map((x) => x.prefixListId).filter(Boolean),
+    })),
+  );
 }
 
 /**
@@ -81,6 +127,7 @@ export const CATALOG: ApiSpec[] = [
   },
   {
     action: "ec2:RunInstances",
+    creates: true,
     eventSource: "ec2.amazonaws.com",
     eventNames: ["RunInstances"],
     risk: "high",
@@ -105,12 +152,40 @@ export const CATALOG: ApiSpec[] = [
     eventSource: "ec2.amazonaws.com",
     eventNames: ["CreateSecurityGroup"],
     risk: "medium",
+    supportingResources: ["arn:aws:ec2:*:*:vpc/*"], // IAM also authorizes the VPC the group goes into
     resources: (e) => sgArn(e, rs(e).groupId),
+    creates: true,
   },
   {
     action: "ec2:AuthorizeSecurityGroupIngress",
     eventSource: "ec2.amazonaws.com",
     eventNames: ["AuthorizeSecurityGroupIngress"],
+    risk: "high",
+    supportingResources: ["arn:aws:ec2:*:*:security-group-rule/*"],
+    resources: (e) => sgArn(e, rp(e).groupId),
+    document: ingressFromCloudTrail, // which ports, from where
+  },
+  {
+    action: "ec2:RevokeSecurityGroupIngress",
+    eventSource: "ec2.amazonaws.com",
+    eventNames: ["RevokeSecurityGroupIngress"],
+    risk: "medium",
+    supportingResources: ["arn:aws:ec2:*:*:security-group-rule/*"],
+    resources: (e) => sgArn(e, rp(e).groupId),
+  },
+  {
+    // Terraform's aws_security_group removes AWS's default allow-all egress rule right after creating a group.
+    action: "ec2:RevokeSecurityGroupEgress",
+    eventSource: "ec2.amazonaws.com",
+    eventNames: ["RevokeSecurityGroupEgress"],
+    risk: "medium",
+    supportingResources: ["arn:aws:ec2:*:*:security-group-rule/*"],
+    resources: (e) => sgArn(e, rp(e).groupId),
+  },
+  {
+    action: "ec2:DeleteSecurityGroup",
+    eventSource: "ec2.amazonaws.com",
+    eventNames: ["DeleteSecurityGroup"],
     risk: "high",
     resources: (e) => sgArn(e, rp(e).groupId),
   },

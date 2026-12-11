@@ -1,7 +1,8 @@
-# The change that goes through Zylor-X: a demo bucket with its public access block, and a demo
-# IAM role with an inline policy. All of them map to cataloged actions, so `zylorx plan` turns
-# the plan into a contract with exact resource ARNs, and for the role, the exact trust and
-# permissions documents (by hash).
+# The change that goes through Zylor-X: a demo bucket with its public access block, a demo IAM
+# role with an inline policy, and a demo security group with one ingress rule. All of them map to
+# cataloged actions, so `zylorx plan` turns the plan into a contract with exact resource ARNs (or,
+# for the new security group, "only the group this change creates"), plus the exact policy
+# documents and the exact ingress rule, by hash.
 #
 # State lives in the bucket created by infra/terraform. Pass it at init:
 #   terraform init -backend-config="bucket=<state_bucket output>" -backend-config="region=<region>"
@@ -71,6 +72,31 @@ resource "aws_iam_role_policy" "demo" {
       Resource = "*"
     }]
   })
+}
+
+# A security group in the default VPC that allows HTTPS from private addresses only, attached to
+# nothing. Terraform also removes AWS's default allow-all egress rule from it, so it allows no
+# outbound traffic either.
+data "aws_vpc" "default" {
+  default = true
+}
+
+resource "aws_security_group" "demo" {
+  name        = "zylorx-demo"
+  description = "Zylor-X demo: HTTPS from 10.0.0.0/8, attached to nothing"
+  vpc_id      = data.aws_vpc.default.id
+}
+
+resource "aws_vpc_security_group_ingress_rule" "https" {
+  security_group_id = aws_security_group.demo.id
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  cidr_ipv4         = "10.0.0.0/8"
+}
+
+output "security_group" {
+  value = aws_security_group.demo.id
 }
 
 output "role" {

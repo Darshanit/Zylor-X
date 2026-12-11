@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { contractFromPlan, type TfPlan } from "../src/terraform.js";
-import { documentHash } from "../src/catalog.js";
+import { documentHash, ingressDocument } from "../src/catalog.js";
 import { verifyContract, signContract } from "../src/contract.js";
 import { ACCOUNT, REGION, ROLE_ARN, keys } from "./helpers.js";
 
@@ -138,4 +138,62 @@ test("destroying an IAM role and its inline policy maps to DeleteRolePolicy + De
     ],
   );
   assert.deepEqual(r.unsupported, []);
+});
+
+const HTTPS_10 = ingressDocument([{ protocol: "tcp", fromPort: 443, toPort: 443, cidrIpv4: ["10.0.0.0/8"], cidrIpv6: [], groups: [], prefixLists: [] }]);
+
+test("a new security group with an ingress rule: hidden egress revoke covered, pinned to the new group, rule hashed", () => {
+  const plan: TfPlan = {
+    resource_changes: [
+      rc("aws_security_group.demo", "aws_security_group", ["create"], null, { name: "demo", vpc_id: "vpc-1" }, { id: true }),
+      rc(
+        "aws_vpc_security_group_ingress_rule.https",
+        "aws_vpc_security_group_ingress_rule",
+        ["create"],
+        null,
+        { ip_protocol: "tcp", from_port: 443, to_port: 443, cidr_ipv4: "10.0.0.0/8" },
+        { security_group_id: true },
+      ),
+    ],
+  };
+  const r = contractFromPlan(plan, opts);
+  const sgAny = `arn:aws:ec2:${REGION}:${ACCOUNT}:security-group/*`;
+  const by = Object.fromEntries(r.contract.effects.map((e) => [e.action, e]));
+  assert.deepEqual(Object.keys(by).sort(), ["ec2:AuthorizeSecurityGroupIngress", "ec2:CreateSecurityGroup", "ec2:RevokeSecurityGroupEgress"]);
+  for (const e of r.contract.effects) {
+    assert.deepEqual(e.resources, [sgAny]);
+    assert.equal(e.newResourcesOnly, true);
+    assert.equal(e.maxCount, 1);
+  }
+  assert.equal(by["ec2:AuthorizeSecurityGroupIngress"]!.documentSha256, documentHash(HTTPS_10));
+  assert.deepEqual(r.broad, []);
+  assert.deepEqual(r.unsupported, []);
+});
+
+test("ingress on an existing group keeps its exact ARN; deletes map to revoke + delete", () => {
+  const add = contractFromPlan(
+    { resource_changes: [rc("aws_vpc_security_group_ingress_rule.r", "aws_vpc_security_group_ingress_rule", ["create"], null, { security_group_id: "sg-9", ip_protocol: "-1", cidr_ipv4: "10.1.0.0/16" })] },
+    opts,
+  ).contract.effects[0]!;
+  assert.deepEqual(add.resources, [`arn:aws:ec2:${REGION}:${ACCOUNT}:security-group/sg-9`]);
+  assert.equal(add.newResourcesOnly, undefined);
+  assert.ok(add.documentSha256);
+
+  const down = contractFromPlan(
+    {
+      resource_changes: [
+        rc("aws_vpc_security_group_ingress_rule.https", "aws_vpc_security_group_ingress_rule", ["delete"], { security_group_id: "sg-7" }, null),
+        rc("aws_security_group.demo", "aws_security_group", ["delete"], { id: "sg-7" }, null),
+      ],
+    },
+    opts,
+  );
+  assert.deepEqual(
+    down.contract.effects.map((e) => [e.action, e.resources]).sort(),
+    [
+      ["ec2:DeleteSecurityGroup", [`arn:aws:ec2:${REGION}:${ACCOUNT}:security-group/sg-7`]],
+      ["ec2:RevokeSecurityGroupIngress", [`arn:aws:ec2:${REGION}:${ACCOUNT}:security-group/sg-7`]],
+    ],
+  );
+  assert.deepEqual(down.unsupported, []);
 });
