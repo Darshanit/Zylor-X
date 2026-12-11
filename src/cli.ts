@@ -16,7 +16,7 @@ const USAGE = `zylorx <command> [options]
   trust-init      --add role=key.json [--add ...] --out trust.json      roles: requester|approver|broker|evidence
   plan            --plan plan.json --account ID --region R --role ARN --requester NAME
                   --intent TEXT [--requester-kind human|pipeline|agent] [--ttl-minutes N]
-                  [--repo R] [--commit SHA] [--allow-unsupported] --out contract.json
+                  [--repo R] [--commit SHA] [--change-id ID] [--allow-unsupported] --out contract.json
   sign            --in contract.json --key key.json --role requester|approver --out signed.json
   verify          --in signed.json --trust trust.json
   issue           --in signed.json --trust trust.json [--evidence-log f --evidence-key key.json]
@@ -82,6 +82,7 @@ async function main(argv: string[]): Promise<number> {
       log: { type: "string" },
       head: { type: "string" },
       "state-object": { type: "string", multiple: true },
+      "change-id": { type: "string" },
     },
   });
 
@@ -115,7 +116,12 @@ async function main(argv: string[]): Promise<number> {
         ...(v["ttl-minutes"] ? { ttlMinutes: Number(v["ttl-minutes"]) } : {}),
         ...(v.repo ? { repo: v.repo } : {}),
         ...(v.commit ? { commit: v.commit } : {}),
+        ...(v["change-id"] ? { changeId: v["change-id"] } : {}),
       });
+      for (const t of result.untagged) {
+        console.error(`untagged: ${t} must carry the tag zylorx-change=${v["change-id"]}; AWS would refuse to create it under this contract`);
+      }
+      if (result.untagged.length > 0) return 1;
       writeJson(need(v.out, "out"), result.contract);
       console.log(`${result.contract.effects.length} effect(s) written to ${v.out}`);
       for (const b of result.broad) console.warn(`warning: ${b} has ids unknown until apply; wildcard resource used`);

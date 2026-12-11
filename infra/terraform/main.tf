@@ -200,6 +200,17 @@ data "aws_iam_policy_document" "target_ceiling" {
     actions       = ["s3:GetObject*"]
     not_resources = [local.state_objects_arn]
   }
+  # Tagging a resource as part of creating it (the zylorx-change tag on a new security group).
+  statement {
+    sid       = "TagOnCreate"
+    actions   = ["ec2:CreateTags"]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:CreateAction"
+      values   = ["CreateSecurityGroup"]
+    }
+  }
   # RunInstances also needs these supporting actions; the broker adds the matching resources to the session policy.
   statement {
     sid       = "IamPassRoleForInstances"

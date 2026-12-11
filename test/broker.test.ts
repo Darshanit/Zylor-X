@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { buildSessionPolicy, issueCredentials, type AssumeRoleInput, type StsLike } from "../src/broker.js";
 import { EvidenceLog } from "../src/evidence.js";
 import { lookupAction } from "../src/catalog.js";
+import { newContract, signContract } from "../src/contract.js";
 import { approved, keys, ROLE_ARN } from "./helpers.js";
 import type { EffectSpec } from "../src/types.js";
 
@@ -123,4 +124,59 @@ test("merging statements by resource set grants exactly the same (action, resour
   assert.deepEqual([...granted].sort(), [...expected].sort());
   // and it is smaller: bucket and role actions each share one statement
   assert.equal(p.Statement.filter((s) => s.Effect === "Allow" && !s.Sid).length, 4);
+});
+
+test("with a changeId, new-resource effects are tag-scoped so AWS refuses other resources", () => {
+  const k = keys();
+  const sg = "arn:aws:ec2:us-east-1:111122223333:security-group/*";
+  const contract = newContract({
+    requester: { id: "ci", kind: "pipeline" },
+    target: { accountId: "111122223333", region: "us-east-1", roleArn: ROLE_ARN },
+    intent: "new group",
+    changeId: "chg-0001-abcd",
+    effects: [
+      { action: "ec2:CreateSecurityGroup", resources: [sg], maxCount: 1, newResourcesOnly: true },
+      { action: "ec2:AuthorizeSecurityGroupIngress", resources: [sg], maxCount: 1, newResourcesOnly: true },
+      { action: "ec2:DeleteSecurityGroup", resources: ["arn:aws:ec2:us-east-1:111122223333:security-group/sg-1"], maxCount: 1 },
+    ],
+  });
+  const p = buildSessionPolicy(signContract(contract, k.approver, "approver").contract);
+  const find = (action: string, resource: string) => p.Statement.filter((s) => s.Effect === "Allow" && s.Action.includes(action) && s.Resource?.includes(resource));
+  // creating requires the change tag in the request
+  assert.deepEqual(find("ec2:CreateSecurityGroup", sg)[0]!.Condition, { StringEquals: { "aws:RequestTag/zylorx-change": "chg-0001-abcd" } });
+  // the VPC it goes into is a supporting resource, without the tag condition
+  assert.equal(find("ec2:CreateSecurityGroup", "arn:aws:ec2:*:*:vpc/*")[0]!.Condition, undefined);
+  // tagging is allowed only as part of that create call, with that value
+  assert.deepEqual(find("ec2:CreateTags", sg)[0]!.Condition, {
+    StringEquals: { "ec2:CreateAction": "CreateSecurityGroup", "aws:RequestTag/zylorx-change": "chg-0001-abcd" },
+  });
+  // later calls only work on groups already carrying the tag
+  assert.deepEqual(find("ec2:AuthorizeSecurityGroupIngress", sg)[0]!.Condition, { StringEquals: { "aws:ResourceTag/zylorx-change": "chg-0001-abcd" } });
+  // an effect on an exact, existing group is not tag-scoped
+  assert.equal(find("ec2:DeleteSecurityGroup", "arn:aws:ec2:us-east-1:111122223333:security-group/sg-1")[0]!.Condition, undefined);
+  // no unconditioned grant of the new-resource actions on the wildcard
+  for (const a of ["ec2:CreateSecurityGroup", "ec2:AuthorizeSecurityGroupIngress", "ec2:CreateTags"]) {
+    assert.ok(find(a, sg).every((s) => s.Condition), a);
+  }
+});
+
+test("without a changeId the policy is unchanged (no tag conditions)", () => {
+  const k = keys();
+  const sg = "arn:aws:ec2:us-east-1:111122223333:security-group/*";
+  const p = buildSessionPolicy(approved([{ action: "ec2:CreateSecurityGroup", resources: [sg], maxCount: 1, newResourcesOnly: true }], k).contract);
+  assert.ok(p.Statement.every((s) => !s.Condition));
+});
+
+test("changeId format is validated", () => {
+  assert.throws(() =>
+    newContract({ requester: { id: "x", kind: "pipeline" }, target: { accountId: "1", region: "r", roleArn: ROLE_ARN }, intent: "x", effects: [], changeId: "bad id!" }),
+  );
+});
+
+test("read-only access covers only the contract's services, plus S3 for Terraform state", () => {
+  const k = keys();
+  const p = buildSessionPolicy(approved([{ action: "iam:CreateRole", resources: ["arn:aws:iam::111122223333:role/x"], maxCount: 1 }], k).contract);
+  const reads = p.Statement.find((s) => s.Sid === "ReadOnly")!.Action;
+  assert.ok(reads.length > 0);
+  assert.ok(reads.every((a) => a.startsWith("iam:") || a.startsWith("s3:")), reads.join(","));
 });

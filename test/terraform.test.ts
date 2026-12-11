@@ -203,3 +203,17 @@ test("ingress on an existing group keeps its exact ARN; deletes map to revoke + 
   );
   assert.deepEqual(down.unsupported, []);
 });
+
+test("with a changeId the contract carries it, and a new security group must be tagged with it", () => {
+  const sg = (tags: Record<string, string> | null) =>
+    rc("aws_security_group.demo", "aws_security_group", ["create"], null, { name: "demo", vpc_id: "vpc-1", tags, tags_all: tags }, { id: true });
+  const ok = contractFromPlan({ resource_changes: [sg({ "zylorx-change": "chg-0001-abcd" })] }, { ...opts, changeId: "chg-0001-abcd" });
+  assert.equal(ok.contract.changeId, "chg-0001-abcd");
+  assert.deepEqual(ok.untagged, []);
+  const missing = contractFromPlan({ resource_changes: [sg(null)] }, { ...opts, changeId: "chg-0001-abcd" });
+  assert.deepEqual(missing.untagged, ["aws_security_group.demo"]);
+  const wrong = contractFromPlan({ resource_changes: [sg({ "zylorx-change": "other-change-1" })] }, { ...opts, changeId: "chg-0001-abcd" });
+  assert.deepEqual(wrong.untagged, ["aws_security_group.demo"]);
+  // without a changeId nothing is required
+  assert.deepEqual(contractFromPlan({ resource_changes: [sg(null)] }, opts).untagged, []);
+});

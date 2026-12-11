@@ -22,6 +22,13 @@ variable "region" {
   type = string
 }
 
+# Set by contract-plan to the contract's changeId. Resources this change creates carry it as the
+# zylorx-change tag, and the session policy only lets the contract touch new resources with that tag.
+variable "change_id" {
+  type    = string
+  default = "manual-change"
+}
+
 provider "aws" {
   region = var.region
 }
@@ -85,6 +92,9 @@ resource "aws_security_group" "demo" {
   name        = "zylorx-demo"
   description = "Zylor-X demo: HTTPS from 10.0.0.0/8, attached to nothing"
   vpc_id      = data.aws_vpc.default.id
+  tags = {
+    "zylorx-change" = var.change_id
+  }
 }
 
 resource "aws_vpc_security_group_ingress_rule" "https" {

@@ -50,6 +50,12 @@ export interface Contract {
   intent: string;
   effects: EffectSpec[];
   source?: { type: "terraform-plan"; planSha256: string; repo?: string; commit?: string };
+  /**
+   * Identifier of this change, known before planning and written by Terraform as the
+   * `zylorx-change` tag on the resources it creates. The broker then limits newResourcesOnly
+   * effects to resources carrying that tag, so AWS itself refuses calls on any other resource.
+   */
+  changeId?: string;
 }
 
 export interface ContractSignature {

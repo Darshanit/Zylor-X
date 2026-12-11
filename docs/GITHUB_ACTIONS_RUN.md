@@ -128,8 +128,18 @@ A security group's id only exists once it is created, so a contract for a new gr
 included. Effects for resources created by the same change therefore carry `newResourcesOnly: true`:
 the reconciler collects the resources the contract's own session created (here, the group id in the
 `CreateSecurityGroup` response) and flags any call under such an effect that touches anything else.
-Like policy documents, this is checked after the fact; the session policy still allows the action on
-any group.
+
+That check is after the fact. The workflow also makes AWS block it up front: each plan run picks a
+fresh change id (`chg-` plus 16 hex digits), passes it to Terraform as `-var change_id=…` (which tags the
+group `zylorx-change=<id>`) and to `zylorx plan --change-id`, which writes it into the contract. The plan
+fails if a new group in the plan does not carry that tag. The session policy then allows:
+
+- `ec2:CreateSecurityGroup` on `security-group/*` only with `aws:RequestTag/zylorx-change` equal to the id,
+  and `ec2:CreateTags` only during `CreateSecurityGroup` with the same tag;
+- the rule and delete actions on `security-group/*` only with `aws:ResourceTag/zylorx-change` equal to the id.
+
+So the session can create and change its own group and nothing else, whatever the other group is called.
+The target role's ceiling (infra/terraform) allows `ec2:CreateTags` only during `CreateSecurityGroup`.
 
 ## Policy documents
 

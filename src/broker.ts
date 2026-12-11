@@ -3,7 +3,7 @@
  * session policy allows exactly the contract's effects and nothing else.
  */
 import { lookupAction } from "./catalog.js";
-import { sessionNameFor, verifyContract } from "./contract.js";
+import { CHANGE_TAG, sessionNameFor, verifyContract } from "./contract.js";
 import type { EvidenceLog } from "./evidence.js";
 import type { Contract, SignedContract, TrustStore } from "./types.js";
 
@@ -13,6 +13,7 @@ export interface IamStatement {
   Action: string[];
   Resource?: string[];
   NotResource?: string[];
+  Condition?: Record<string, Record<string, string>>;
 }
 
 export interface IamPolicy {
@@ -78,25 +79,58 @@ export interface SessionPolicyOptions {
 }
 
 export function buildSessionPolicy(contract: Contract, opts: SessionPolicyOptions = {}): IamPolicy {
-  // One Allow statement per distinct resource set, listing every action allowed on it. Effects that
-  // differ only in what the reconciler checks (documents, new-only) collapse into the same entry.
-  // Allow(a1 on R) + Allow(a2 on R) grants exactly what Allow([a1, a2] on R) grants, and the merged
-  // form keeps the session policy well under STS's size limit for multi-resource changes.
-  const byResources = new Map<string, { resources: string[]; actions: Set<string> }>();
+  // One Allow statement per distinct (resource set, condition), listing every action allowed on it.
+  // Effects that differ only in what the reconciler checks (documents, new-only) collapse into the
+  // same entry: Allow(a1 on R) + Allow(a2 on R) grants exactly what Allow([a1, a2] on R) grants.
+  //
+  // With a changeId, newResourcesOnly effects on tag-scopable actions are limited by tag, so AWS
+  // itself refuses them on anything this change didn't create: the creating call must carry the
+  // change's tag, and later calls only work on resources that already carry it.
+  type Grant = { action: string; resources: string[]; condition?: IamStatement["Condition"] };
+  const grants: Grant[] = [];
+  const changeId = contract.changeId;
   for (const e of contract.effects) {
     const spec = lookupAction(e.action);
     if (!spec) throw new Error(`unknown action ${e.action}`);
-    const resources = [...new Set([...e.resources, ...(spec.supportingResources ?? [])])].sort();
-    const key = JSON.stringify(resources);
-    const slot = byResources.get(key) ?? { resources, actions: new Set<string>() };
-    slot.actions.add(e.action);
-    byResources.set(key, slot);
+    const supporting = spec.supportingResources ?? [];
+    if (changeId && e.newResourcesOnly && spec.tagScope) {
+      const tagKey = spec.tagScope === "request" ? `aws:RequestTag/${CHANGE_TAG}` : `aws:ResourceTag/${CHANGE_TAG}`;
+      grants.push({ action: e.action, resources: e.resources, condition: { StringEquals: { [tagKey]: changeId } } });
+      if (supporting.length > 0) grants.push({ action: e.action, resources: supporting });
+      if (spec.tagScope === "request" && spec.createAction) {
+        // tagging on create is authorized as ec2:CreateTags, limited to this create call and this tag value
+        grants.push({
+          action: "ec2:CreateTags",
+          resources: e.resources,
+          condition: { StringEquals: { "ec2:CreateAction": spec.createAction, [`aws:RequestTag/${CHANGE_TAG}`]: changeId } },
+        });
+      }
+    } else {
+      grants.push({ action: e.action, resources: [...e.resources, ...supporting] });
+    }
   }
-  const statement: IamStatement[] = [...byResources.values()].map((v) => ({ Effect: "Allow" as const, Action: [...v.actions].sort(), Resource: v.resources }));
+  const merged = new Map<string, { resources: string[]; condition?: IamStatement["Condition"]; actions: Set<string> }>();
+  for (const g of grants) {
+    const resources = [...new Set(g.resources)].sort();
+    const key = JSON.stringify([resources, g.condition ?? null]);
+    const slot = merged.get(key) ?? { resources, ...(g.condition ? { condition: g.condition } : {}), actions: new Set<string>() };
+    slot.actions.add(g.action);
+    merged.set(key, slot);
+  }
+  const statement: IamStatement[] = [...merged.values()].map((v) => ({
+    Effect: "Allow" as const,
+    Action: [...v.actions].sort(),
+    Resource: v.resources,
+    ...(v.condition ? { Condition: v.condition } : {}),
+  }));
   for (const r of opts.stateObjects ?? []) {
     if (!/^arn:aws:s3:::[a-z0-9.-]+\/.+$/.test(r)) throw new Error(`state object "${r}" must be an S3 object ARN pattern like arn:aws:s3:::bucket/prefix/*`);
   }
-  statement.push({ Sid: "ReadOnly", Effect: "Allow", Action: READ_ONLY_ACTIONS, Resource: ["*"] });
+  // Reads only for the services this contract changes, plus S3 (Terraform's state backend), to keep
+  // the session policy small. Terraform only refreshes the resources in its plan.
+  const services = new Set(["s3", ...contract.effects.map((e) => e.action.split(":")[0]!)]);
+  const reads = READ_ONLY_ACTIONS.filter((a) => services.has(a.split(":")[0]!));
+  statement.push({ Sid: "ReadOnly", Effect: "Allow", Action: reads, Resource: ["*"] });
   const state = opts.stateObjects ?? [];
   if (state.length > 0) statement.push({ Sid: "TerraformState", Effect: "Allow", Action: STATE_ACTIONS, Resource: state });
   statement.push(

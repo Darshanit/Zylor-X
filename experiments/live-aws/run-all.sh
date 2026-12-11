@@ -34,3 +34,6 @@ npx tsx experiments/live-aws/run.ts || failed+=("run.ts")
 echo
 echo "== IAM negative test (iam-negative.ts)"
 npx tsx experiments/live-aws/iam-negative.ts || failed+=("iam-negative.ts")
+echo
+echo "== security-group test: AWS blocks calls outside the change (sg-negative.ts)"
+npx tsx experiments/live-aws/sg-negative.ts || failed+=("sg-negative.ts")
