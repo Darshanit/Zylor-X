@@ -1,0 +1,50 @@
+{
+  "contract": {
+    "schema": "zylorx/v1",
+    "id": "80584afb-320a-4366-9aa1-c8aaeeeae83a",
+    "createdAt": "2026-12-11T06:24:00.513Z",
+    "notBefore": "2026-12-11T06:24:00.513Z",
+    "expiresAt": "2026-12-11T10:24:00.513Z",
+    "requester": {
+      "id": "gha:Darshanit/Zylor-X",
+      "kind": "pipeline"
+    },
+    "target": {
+      "accountId": "667961682170",
+      "region": "ap-south-1",
+      "roleArn": "arn:aws:iam::667961682170:role/ec-target"
+    },
+    "intent": "create the zylorx demo bucket",
+    "effects": [
+      {
+        "action": "s3:CreateBucket",
+        "resources": [
+          "arn:aws:s3:::zylorx-demo-667961682170-ap-south-1"
+        ],
+        "maxCount": 1
+      },
+      {
+        "action": "s3:PutBucketPublicAccessBlock",
+        "resources": [
+          "arn:aws:s3:::zylorx-demo-667961682170-ap-south-1"
+        ],
+        "maxCount": 1
+      }
+    ],
+    "source": {
+      "type": "terraform-plan",
+      "planSha256": "88283fae76a686fd013c83fdbcb7ee029d72fd21dab7450680c2f4df2f175e78",
+      "repo": "Darshanit/Zylor-X",
+      "commit": "0e0457c2d51abeefe479e0c70fa5814902a73fc9"
+    }
+  },
+  "contractHash": "ce454bf243bfd9def65aa8d30414535ed615f285bfa96b4ed0d870513e3969a3",
+  "signatures": [
+    {
+      "keyId": "11049c5b0321bb44a0f4651bfb243a766d759be0d603a9ac965c51fb03406949",
+      "role": "approver",
+      "signedAt": "2026-12-11T06:57:50.377Z",
+      "signature": "op9Rf2YebDo6JCkH3-xzxuMmnI6aMtJomxbfOjsUCg2m4CBqchpXp_ST2L0LOykgFcFMUSoZ8m9WyVqQzCZdCQ"
+    }
+  ]
+}
