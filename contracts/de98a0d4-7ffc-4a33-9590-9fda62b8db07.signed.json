@@ -1,0 +1,66 @@
+{
+  "contract": {
+    "schema": "zylorx/v1",
+    "id": "de98a0d4-7ffc-4a33-9590-9fda62b8db07",
+    "createdAt": "2026-12-11T11:32:14.802Z",
+    "notBefore": "2026-12-11T11:32:14.802Z",
+    "expiresAt": "2026-12-11T15:32:14.802Z",
+    "requester": {
+      "id": "gha:Darshanit/Zylor-X",
+      "kind": "pipeline"
+    },
+    "target": {
+      "accountId": "667961682170",
+      "region": "ap-south-1",
+      "roleArn": "arn:aws:iam::667961682170:role/ec-target"
+    },
+    "intent": "create the zylorx demo bucket and role",
+    "effects": [
+      {
+        "action": "iam:CreateRole",
+        "resources": [
+          "arn:aws:iam::667961682170:role/zylorx-demo-ap-south-1"
+        ],
+        "maxCount": 1,
+        "documentSha256": "eb54f2b2232042bad0389be2946bcd624bb46f470f9a1fd9e24d12cde08d72d6"
+      },
+      {
+        "action": "iam:PutRolePolicy",
+        "resources": [
+          "arn:aws:iam::667961682170:role/zylorx-demo-ap-south-1"
+        ],
+        "maxCount": 1,
+        "documentSha256": "ae19e3b30b6f056e5d023a5ff4f65f66080cfbb337763aac0909e6a966380e21"
+      },
+      {
+        "action": "s3:CreateBucket",
+        "resources": [
+          "arn:aws:s3:::zylorx-demo-667961682170-ap-south-1"
+        ],
+        "maxCount": 1
+      },
+      {
+        "action": "s3:PutBucketPublicAccessBlock",
+        "resources": [
+          "arn:aws:s3:::zylorx-demo-667961682170-ap-south-1"
+        ],
+        "maxCount": 1
+      }
+    ],
+    "source": {
+      "type": "terraform-plan",
+      "planSha256": "b9fe469e7eca238200ca87aa4ccce6951e522356f948d5e1ca327f13d7932dfa",
+      "repo": "Darshanit/Zylor-X",
+      "commit": "b05f00aa08cf6b15d378b823d977ce67fcc4e15f"
+    }
+  },
+  "contractHash": "63aa49d3323aeba75977bd76505070d2c45e3a7d2fdca066c4a38222c542f85d",
+  "signatures": [
+    {
+      "keyId": "11049c5b0321bb44a0f4651bfb243a766d759be0d603a9ac965c51fb03406949",
+      "role": "approver",
+      "signedAt": "2026-12-11T11:33:58.051Z",
+      "signature": "4rPDxleaXgof9bTkE1aJFHozwzkC-P_f9ZXSLEEfF23hAYXdFqYtarlQebJwZDecnfSTOo0lY9Z_4E1rre6uBA"
+    }
+  ]
+}
