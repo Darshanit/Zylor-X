@@ -54,8 +54,8 @@ export function ingressDocument(rules: IngressRule[]): { rules: IngressRule[] } 
 }
 const listOf = (v: any): any[] => (Array.isArray(v) ? v : Array.isArray(v?.items) ? v.items : []);
 const num = (v: any): number | null => (v === undefined || v === null || v === "" ? null : Number(v));
-/** IngressRule list from CloudTrail's ipPermissions (either a bare array or { items: [...] }). */
-function ingressFromCloudTrail(e: CloudTrailRecord): { rules: IngressRule[] } | undefined {
+/** Rule list from CloudTrail's ipPermissions (either a bare array or { items: [...] }), for ingress or egress calls. */
+function ruleSetFromCloudTrail(e: CloudTrailRecord): { rules: IngressRule[] } | undefined {
   const perms = listOf(rp(e).ipPermissions);
   if (perms.length === 0) return undefined;
   return ingressDocument(
@@ -163,7 +163,7 @@ export const CATALOG: ApiSpec[] = [
     risk: "high",
     supportingResources: ["arn:aws:ec2:*:*:security-group-rule/*"],
     resources: (e) => sgArn(e, rp(e).groupId),
-    document: ingressFromCloudTrail, // which ports, from where
+    document: ruleSetFromCloudTrail, // which ports, from where
   },
   {
     action: "ec2:RevokeSecurityGroupIngress",
@@ -174,13 +174,15 @@ export const CATALOG: ApiSpec[] = [
     resources: (e) => sgArn(e, rp(e).groupId),
   },
   {
-    // Terraform's aws_security_group removes AWS's default allow-all egress rule right after creating a group.
+    // Terraform's aws_security_group removes AWS's default allow-all egress rules right after creating a
+    // group: one call for IPv4 (0.0.0.0/0) and one for IPv6 (::/0), even when there is no IPv6 rule.
     action: "ec2:RevokeSecurityGroupEgress",
     eventSource: "ec2.amazonaws.com",
     eventNames: ["RevokeSecurityGroupEgress"],
     risk: "medium",
     supportingResources: ["arn:aws:ec2:*:*:security-group-rule/*"],
     resources: (e) => sgArn(e, rp(e).groupId),
+    document: ruleSetFromCloudTrail, // which rule is removed
   },
   {
     action: "ec2:DeleteSecurityGroup",

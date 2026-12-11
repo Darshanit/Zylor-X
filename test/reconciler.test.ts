@@ -169,3 +169,50 @@ test("new-resources-only effects: the session's own new group is fine, an existi
   assert.equal(r2.counts.unattested, 1);
   assert.match(r2.findings[0]!.reason, /rule set .* differs from the approved one/);
 });
+
+test("Terraform's two default-egress removals (real CloudTrail shapes, 2026-12-11) match exactly once each", () => {
+  const sgAny = `arn:aws:ec2:${REGION}:${ACCOUNT}:security-group/*`;
+  const allTraffic = (v4: string[], v6: string[]) =>
+    documentHash(ingressDocument([{ protocol: "-1", fromPort: 0, toPort: 0, cidrIpv4: v4, cidrIpv6: v6, groups: [], prefixLists: [] }]))!;
+  const signed = approved(
+    [
+      { action: "ec2:CreateSecurityGroup", resources: [sgAny], maxCount: 1, newResourcesOnly: true },
+      { action: "ec2:RevokeSecurityGroupEgress", resources: [sgAny], maxCount: 1, newResourcesOnly: true, documentSha256: allTraffic(["0.0.0.0/0"], []) },
+      { action: "ec2:RevokeSecurityGroupEgress", resources: [sgAny], maxCount: 1, newResourcesOnly: true, documentSha256: allTraffic([], ["::/0"]) },
+    ],
+    keys(),
+  );
+  const s = sessionNameFor(signed.contractHash);
+  const g = "sg-0eb7d301f7adf3e39";
+  const create = ev({ eventSource: "ec2.amazonaws.com", eventName: "CreateSecurityGroup", requestParameters: { groupName: "zylorx-demo" }, responseElements: { groupId: g } }, s);
+  // requestParameters copied from the live events
+  const v4 = ev(
+    {
+      eventSource: "ec2.amazonaws.com",
+      eventName: "RevokeSecurityGroupEgress",
+      requestParameters: { groupId: g, ipPermissions: { items: [{ ipProtocol: "-1", fromPort: 0, toPort: 0, groups: {}, ipRanges: { items: [{ cidrIp: "0.0.0.0/0" }] }, ipv6Ranges: {}, prefixListIds: {} }] } },
+    },
+    s,
+  );
+  const v6 = ev(
+    {
+      eventSource: "ec2.amazonaws.com",
+      eventName: "RevokeSecurityGroupEgress",
+      requestParameters: { groupId: g, ipPermissions: { items: [{ ipProtocol: "-1", fromPort: 0, toPort: 0, groups: {}, ipRanges: {}, ipv6Ranges: { items: [{ cidrIpv6: "::/0" }] }, prefixListIds: {} }] } },
+    },
+    s,
+  );
+  const r = reconcile(signed, [create, v4, v6]);
+  assert.equal(r.verdict, "clean");
+  assert.equal(r.matched.length, 3);
+  // a third removal (say, of a real egress rule someone added) is not covered
+  const extra = ev(
+    {
+      eventSource: "ec2.amazonaws.com",
+      eventName: "RevokeSecurityGroupEgress",
+      requestParameters: { groupId: g, ipPermissions: { items: [{ ipProtocol: "tcp", fromPort: 443, toPort: 443, ipRanges: { items: [{ cidrIp: "10.0.0.0/8" }] } }] } },
+    },
+    s,
+  );
+  assert.equal(reconcile(signed, [create, v4, v6, extra]).counts.unattested, 1);
+});

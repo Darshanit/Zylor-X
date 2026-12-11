@@ -78,15 +78,20 @@ export interface SessionPolicyOptions {
 }
 
 export function buildSessionPolicy(contract: Contract, opts: SessionPolicyOptions = {}): IamPolicy {
-  const statement: IamStatement[] = contract.effects.map((e) => {
+  // Effects that differ only in what the reconciler checks (documents, new-only) grant the same
+  // IAM permission, so identical statements are emitted once to save session-policy space.
+  const seenStatements = new Set<string>();
+  const statement: IamStatement[] = [];
+  for (const e of contract.effects) {
     const spec = lookupAction(e.action);
     if (!spec) throw new Error(`unknown action ${e.action}`);
-    return {
-      Effect: "Allow" as const,
-      Action: [e.action],
-      Resource: [...new Set([...e.resources, ...(spec.supportingResources ?? [])])],
-    };
-  });
+    const st: IamStatement = { Effect: "Allow", Action: [e.action], Resource: [...new Set([...e.resources, ...(spec.supportingResources ?? [])])] };
+    const key = JSON.stringify(st);
+    if (!seenStatements.has(key)) {
+      seenStatements.add(key);
+      statement.push(st);
+    }
+  }
   for (const r of opts.stateObjects ?? []) {
     if (!/^arn:aws:s3:::[a-z0-9.-]+\/.+$/.test(r)) throw new Error(`state object "${r}" must be an S3 object ARN pattern like arn:aws:s3:::bucket/prefix/*`);
   }

@@ -85,3 +85,18 @@ test("refuses a session policy that would not fit in STS limits", async () => {
   const many: EffectSpec[] = Array.from({ length: 40 }, (_, i) => ({ action: "s3:CreateBucket", resources: [`arn:aws:s3:::bucket-number-${i}`] }));
   await assert.rejects(issueCredentials(approved(many, k), k.trust, mockSts().sts), /split the change/);
 });
+
+test("effects that differ only in reconcile-time checks share one session-policy statement", () => {
+  const k = keys();
+  const sg = "arn:aws:ec2:us-east-1:111122223333:security-group/*";
+  const p = buildSessionPolicy(
+    approved(
+      [
+        { action: "ec2:RevokeSecurityGroupEgress", resources: [sg], maxCount: 1, newResourcesOnly: true, documentSha256: "a".repeat(64) },
+        { action: "ec2:RevokeSecurityGroupEgress", resources: [sg], maxCount: 1, newResourcesOnly: true, documentSha256: "b".repeat(64) },
+      ],
+      k,
+    ).contract,
+  );
+  assert.equal(p.Statement.filter((s) => s.Action.includes("ec2:RevokeSecurityGroupEgress")).length, 1);
+});
