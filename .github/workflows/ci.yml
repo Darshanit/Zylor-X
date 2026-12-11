@@ -13,3 +13,16 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: 1.15.9 }
+      - run: terraform fmt -check -recursive -diff infra
+      - name: terraform validate
+        run: |
+          for d in infra/terraform infra/app; do
+            (cd "$d" && terraform init -backend=false -input=false >/dev/null && terraform validate)
+          done

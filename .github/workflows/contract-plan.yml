@@ -1,39 +1,73 @@
-# Plans infrastructure changes and drafts the contract a human will review. Needs read-only AWS access.
+# Plans the infra/app change and drafts the contract a human will review. Read-only AWS access.
+#
+# Required repo variables: AWS_REGION, AWS_ACCOUNT_ID, PLAN_ROLE_ARN, TARGET_ROLE_ARN, TF_STATE_BUCKET.
+# Output: artifact `tfplan` (tfplan, plan.json, contract.json, provider lock file). The draft contract
+# is also printed in the run summary. Next step: sign it as approver (see docs/GITHUB_ACTIONS_RUN.md).
 name: contract-plan
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      intent:
+        description: What this change is for (goes into the contract)
+        required: true
+        default: create the zylorx demo bucket
+
 permissions:
   id-token: write
   contents: read
+
 jobs:
   plan:
     runs-on: ubuntu-latest
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci && npm run build
       - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.15.9
+          terraform_wrapper: false # the wrapper adds output to stdout and would corrupt plan.json
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.PLAN_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
-      - working-directory: infra/app
+
+      - name: Terraform plan
+        working-directory: infra/app
         run: |
-          terraform init -input=false
-          terraform plan -input=false -out=../../tfplan
+          terraform init -input=false -backend-config="bucket=$TF_STATE_BUCKET" -backend-config="region=$AWS_REGION"
+          terraform plan -input=false -var "region=$AWS_REGION" -out=../../tfplan
           terraform show -json ../../tfplan > ../../plan.json
+
       - name: Draft contract
+        env:
+          INTENT: ${{ inputs.intent }}
+          ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+          TARGET_ROLE_ARN: ${{ vars.TARGET_ROLE_ARN }}
         run: |
-          node dist/cli.js plan --plan plan.json --account "${{ vars.AWS_ACCOUNT_ID }}" --region "$AWS_REGION" \
-            --role "${{ vars.TARGET_ROLE_ARN }}" --requester "gha:${{ github.repository }}" \
-            --intent "${{ github.sha }}: ${{ github.event.head_commit.message || 'manual run' }}" \
-            --repo "${{ github.repository }}" --commit "${{ github.sha }}" --out contract.json
+          node dist/cli.js plan --plan plan.json --account "$ACCOUNT_ID" --region "$AWS_REGION" \
+            --role "$TARGET_ROLE_ARN" --requester "gha:$GITHUB_REPOSITORY" --requester-kind pipeline \
+            --intent "$INTENT" --ttl-minutes 240 \
+            --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --out contract.json
+          {
+            echo "### Draft contract (expires in 4 hours)"
+            echo "Review it, then sign as approver. Plan run id: \`$GITHUB_RUN_ID\`"
+            echo '```json'
+            cat contract.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v4
         with:
           name: tfplan
+          include-hidden-files: true # the provider lock file starts with a dot
+          retention-days: 7
           path: |
             tfplan
             plan.json
             contract.json
+            infra/app/.terraform.lock.hcl

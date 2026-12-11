@@ -20,7 +20,7 @@ const USAGE = `zylorx <command> [options]
   sign            --in contract.json --key key.json --role requester|approver --out signed.json
   verify          --in signed.json --trust trust.json
   issue           --in signed.json --trust trust.json [--evidence-log f --evidence-key key.json]
-                  [--format json|env|github]
+                  [--state-object arn:aws:s3:::bucket/prefix/* ...] [--format json|env|github]
   reconcile       --in signed.json --trust trust.json (--events events.json | --live)
                   [--evidence-log f --evidence-key key.json] [--out report.json]
   evidence-verify --log f --key key.json [--head HASH]
@@ -81,6 +81,7 @@ async function main(argv: string[]): Promise<number> {
       "evidence-key": { type: "string" },
       log: { type: "string" },
       head: { type: "string" },
+      "state-object": { type: "string", multiple: true },
     },
   });
 
@@ -144,7 +145,10 @@ async function main(argv: string[]): Promise<number> {
       const signed = readSigned(need(v.in, "in"));
       const trust = readJson<TrustStore>(need(v.trust, "trust"));
       const evidence = openEvidence(v["evidence-log"], v["evidence-key"]);
-      const res = await issueCredentials(signed, trust, createAwsSts(signed.contract.target.region), evidence ? { evidence } : {});
+      const res = await issueCredentials(signed, trust, createAwsSts(signed.contract.target.region), {
+        ...(evidence ? { evidence } : {}),
+        ...(v["state-object"] ? { stateObjects: v["state-object"] } : {}),
+      });
       const c = res.credentials;
       const env = {
         AWS_ACCESS_KEY_ID: c.accessKeyId,

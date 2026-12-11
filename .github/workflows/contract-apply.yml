@@ -1,21 +1,22 @@
-# Template: apply a Terraform plan only through an approved effect contract, then reconcile.
+# Apply a Terraform plan only through an approved effect contract, then reconcile.
 #
-# Flow
-#   1. `contract-plan` (run first, separately) plans, derives a draft contract and uploads both as an artifact.
+# Flow (details in docs/GITHUB_ACTIONS_RUN.md)
+#   1. `contract-plan` plans infra/app, drafts a contract and uploads both as the `tfplan` artifact.
 #   2. A human reviews contract.json, signs it locally with their approver key
 #        npx zylorx sign --in contract.json --key approver.key.json --role approver --out contracts/<id>.signed.json
-#      and merges it to main through a reviewed PR.
-#   3. This workflow verifies the signed contract, gets scoped credentials, applies the SAME plan,
-#      waits for CloudTrail, reconciles and fails the job on any finding.
+#      and merges it to main through a PR.
+#   3. This workflow (gated by the `production` environment's required reviewer) verifies the signed
+#      contract, gets scoped credentials, applies the SAME plan, waits for CloudTrail, reconciles and
+#      fails the job on any finding.
 #
-# Required: repo variables AWS_REGION, BROKER_ROLE_ARN; a protected environment named `production`;
-# committed `trust.json` (public keys only); secret EVIDENCE_KEY_JSON for the evidence signing key.
+# Required: repo variables AWS_REGION, BROKER_ROLE_ARN, TF_STATE_BUCKET; a protected environment named
+# `production` with secret EVIDENCE_KEY_JSON; committed `trust.json` (public keys only).
 name: contract-apply
 on:
   workflow_dispatch:
     inputs:
       signed_contract:
-        description: Path to the approved, signed contract in the repo
+        description: Path to the approved, signed contract in the repo (e.g. contracts/<id>.signed.json)
         required: true
       plan_run_id:
         description: Run id of the contract-plan run that produced the tfplan artifact
@@ -32,12 +33,17 @@ jobs:
     environment: production
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      SIGNED: ${{ inputs.signed_contract }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci && npm run build
       - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.15.9 # must match contract-plan, or the saved plan is rejected
+          terraform_wrapper: false
       - uses: actions/download-artifact@v4
         with:
           name: tfplan
@@ -46,13 +52,17 @@ jobs:
 
       - name: Verify the approved contract and that it matches this plan
         run: |
-          node dist/cli.js verify --in "${{ inputs.signed_contract }}" --trust trust.json
-          want=$(jq -r '.contract.source.planSha256' "${{ inputs.signed_contract }}")
+          node dist/cli.js verify --in "$SIGNED" --trust trust.json
+          want=$(jq -r '.contract.source.planSha256' "$SIGNED")
           have=$(sha256sum plan.json | cut -d' ' -f1)
           test "$want" = "$have" || { echo "plan.json does not match the approved contract"; exit 1; }
 
       - name: Evidence key
-        run: umask 077 && printf '%s' '${{ secrets.EVIDENCE_KEY_JSON }}' > evidence.key.json
+        env:
+          EVIDENCE_KEY_JSON: ${{ secrets.EVIDENCE_KEY_JSON }}
+        run: |
+          test -n "$EVIDENCE_KEY_JSON" || { echo "secret EVIDENCE_KEY_JSON is not set in the production environment"; exit 1; }
+          umask 077 && printf '%s' "$EVIDENCE_KEY_JSON" > evidence.key.json
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -60,29 +70,46 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
 
       - name: Issue contract-scoped credentials
+        id: issue
         run: |
-          node dist/cli.js issue --in "${{ inputs.signed_contract }}" --trust trust.json \
+          node dist/cli.js issue --in "$SIGNED" --trust trust.json \
+            --state-object "arn:aws:s3:::$TF_STATE_BUCKET/app/*" \
             --evidence-log evidence.jsonl --evidence-key evidence.key.json --format github
 
       - name: Terraform apply (runs with the scoped session, not the broker)
         working-directory: infra/app
-        run: terraform init -input=false && terraform apply -input=false ../../tfplan
+        run: |
+          aws sts get-caller-identity --query Arn --output text
+          terraform init -input=false -backend-config="bucket=$TF_STATE_BUCKET" -backend-config="region=$AWS_REGION"
+          terraform apply -input=false ../../tfplan
 
-      - name: Wait for CloudTrail delivery
-        run: sleep 600 # management events usually appear within 5-15 minutes
-
+      # From here on, run even if the apply failed: a failed apply can still have changed things.
       - uses: aws-actions/configure-aws-credentials@v4 # back to the broker: scoped creds cannot read CloudTrail
+        if: always() && steps.issue.outcome == 'success'
         with:
           role-to-assume: ${{ vars.BROKER_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      - name: Reconcile CloudTrail against the contract
+      - name: Wait for CloudTrail delivery
+        if: always() && steps.issue.outcome == 'success'
         run: |
-          node dist/cli.js reconcile --in "${{ inputs.signed_contract }}" --trust trust.json --live \
+          # Poll until every approved effect has shown up (usually 2-15 min), at most 20 min.
+          for i in $(seq 1 20); do
+            sleep 60
+            node dist/cli.js reconcile --in "$SIGNED" --trust trust.json --live --out probe.json > /dev/null || true
+            left=$(jq '.unusedEffects | length' probe.json 2>/dev/null || echo "?")
+            echo "minute $i: $left approved effect(s) not seen in CloudTrail yet"
+            [ "$left" = "0" ] && break
+          done
+
+      - name: Reconcile CloudTrail against the contract
+        if: always() && steps.issue.outcome == 'success'
+        run: |
+          node dist/cli.js reconcile --in "$SIGNED" --trust trust.json --live \
             --evidence-log evidence.jsonl --evidence-key evidence.key.json --out reconcile-report.json
 
       - name: Verify evidence chain
-        if: always()
+        if: always() && hashFiles('evidence.jsonl') != ''
         run: node dist/cli.js evidence-verify --log evidence.jsonl --key evidence.key.json
 
       - uses: actions/upload-artifact@v4
