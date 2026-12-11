@@ -21,6 +21,18 @@ variable "github_repo" {
   type        = string
 }
 
+variable "github_owner_id" {
+  description = "Numeric GitHub id of the repo owner. GitHub puts it in OIDC subjects as owner@id/repo@id; see docs/GITHUB_ACTIONS_RUN.md to find it."
+  type        = string
+  default     = ""
+}
+
+variable "github_repo_id" {
+  description = "Numeric GitHub id of the repo (`gh api repos/ORG/REPO --jq .id`). Set together with github_owner_id."
+  type        = string
+  default     = ""
+}
+
 variable "github_environment" {
   description = "GitHub environment the broker job must run in (protect it with required reviewers)."
   type        = string
@@ -69,6 +81,13 @@ locals {
     "rds:Describe*", "rds:List*", "kms:Describe*", "kms:Get*", "kms:List*", "dynamodb:Describe*", "dynamodb:List*",
   ]
 
+  # How the repo appears in GitHub's OIDC `sub` claim: "owner@ownerId/repo@repoId" when GitHub
+  # includes immutable ids (rename-proof), otherwise plain "owner/repo".
+  gh_owner     = split("/", var.github_repo)[0]
+  gh_name      = split("/", var.github_repo)[1]
+  oidc_repo    = var.github_owner_id != "" && var.github_repo_id != "" ? "${local.gh_owner}@${var.github_owner_id}/${local.gh_name}@${var.github_repo_id}" : var.github_repo
+  oidc_subject = "repo:${local.oidc_repo}"
+
   state_bucket      = "zylorx-tfstate-${local.account_id}-${var.region}"
   state_bucket_arn  = "arn:aws:s3:::${local.state_bucket}"
   state_objects_arn = "${local.state_bucket_arn}/app/*" # infra/app keeps its state and lock file under app/
@@ -102,7 +121,7 @@ data "aws_iam_policy_document" "broker_trust" {
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repo}:environment:${var.github_environment}"]
+      values   = ["${local.oidc_subject}:environment:${var.github_environment}"]
     }
   }
 }
@@ -216,7 +235,7 @@ data "aws_iam_policy_document" "plan_trust" {
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repo}:ref:refs/heads/main"]
+      values   = ["${local.oidc_subject}:ref:refs/heads/main"]
     }
   }
 }

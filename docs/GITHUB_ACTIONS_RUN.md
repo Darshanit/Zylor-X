@@ -19,9 +19,21 @@ Values below are for the Zylor-X account (`667961682170`, `ap-south-1`); replace
 aws login --profile zylorx-login
 export AWS_PROFILE=zylorx
 cd infra/terraform
-terraform plan -out=tfplan -var region=ap-south-1 -var github_repo=Darshanit/Zylor-X
+terraform plan -out=tfplan -var region=ap-south-1 -var github_repo=Darshanit/Zylor-X \
+  -var github_owner_id=157400637 -var github_repo_id=1449399318
 terraform apply tfplan
 terraform output
+```
+
+GitHub's OIDC token names the repo with immutable numeric ids (`repo:Darshanit@157400637/Zylor-X@1449399318:...`),
+so the role trust policies must use the same form. For another repo: the repo id is `gh api repos/ORG/REPO --jq .id`
+and the owner id is `gh api users/OWNER --jq .id`. If a workflow fails with "Not authorized to perform
+sts:AssumeRoleWithWebIdentity", look up the subject GitHub actually sent:
+
+```bash
+aws cloudtrail lookup-events --region ap-south-1 \
+  --lookup-attributes AttributeKey=EventName,AttributeValue=AssumeRoleWithWebIdentity \
+  --max-results 1 --query 'Events[].CloudTrailEvent' --output text | jq -r .userIdentity.userName
 ```
 
 This creates 11 resources: the GitHub OIDC provider, the `zylorx-plan`, `zylorx-broker` and `ec-target`
@@ -95,7 +107,8 @@ cd infra/app
 terraform init -backend-config="bucket=zylorx-tfstate-667961682170-ap-south-1" -backend-config="region=ap-south-1"
 terraform destroy -var region=ap-south-1
 cd ../terraform
-terraform destroy -var region=ap-south-1 -var github_repo=Darshanit/Zylor-X
+terraform destroy -var region=ap-south-1 -var github_repo=Darshanit/Zylor-X \
+  -var github_owner_id=157400637 -var github_repo_id=1449399318
 ```
 
 These deletes run as `darshan-admin`, not through `ec-target`, so they never show up as findings.
