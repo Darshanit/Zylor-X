@@ -1,0 +1,101 @@
+{
+  "contract": {
+    "schema": "zylorx/v1",
+    "id": "efa3d8d7-5cc5-4b6b-b6f0-2db3a2d2de7a",
+    "createdAt": "2026-12-11T14:22:25.553Z",
+    "notBefore": "2026-12-11T14:22:25.553Z",
+    "expiresAt": "2026-12-11T18:22:25.553Z",
+    "requester": {
+      "id": "gha:Darshanit/Zylor-X",
+      "kind": "pipeline"
+    },
+    "target": {
+      "accountId": "667961682170",
+      "region": "ap-south-1",
+      "roleArn": "arn:aws:iam::667961682170:role/ec-target"
+    },
+    "intent": "create the zylorx demo bucket, role and security group",
+    "effects": [
+      {
+        "action": "ec2:AuthorizeSecurityGroupIngress",
+        "resources": [
+          "arn:aws:ec2:ap-south-1:667961682170:security-group/*"
+        ],
+        "maxCount": 1,
+        "documentSha256": "013753893e0a4c417515cbdc56e8c8eb91cac469d7e4559e386a20acc3004762",
+        "newResourcesOnly": true
+      },
+      {
+        "action": "ec2:CreateSecurityGroup",
+        "resources": [
+          "arn:aws:ec2:ap-south-1:667961682170:security-group/*"
+        ],
+        "maxCount": 1,
+        "newResourcesOnly": true
+      },
+      {
+        "action": "ec2:RevokeSecurityGroupEgress",
+        "resources": [
+          "arn:aws:ec2:ap-south-1:667961682170:security-group/*"
+        ],
+        "maxCount": 1,
+        "documentSha256": "04fa83eb11eaa818683dbca154662d450aa862152603b01baf4566418876cdb1",
+        "newResourcesOnly": true
+      },
+      {
+        "action": "ec2:RevokeSecurityGroupEgress",
+        "resources": [
+          "arn:aws:ec2:ap-south-1:667961682170:security-group/*"
+        ],
+        "maxCount": 1,
+        "documentSha256": "ed6b62addd80d7a84a5b6859d8098e65bb23aa03b8dec12436727ff5b966f1cf",
+        "newResourcesOnly": true
+      },
+      {
+        "action": "iam:CreateRole",
+        "resources": [
+          "arn:aws:iam::667961682170:role/zylorx-demo-ap-south-1"
+        ],
+        "maxCount": 1,
+        "documentSha256": "eb54f2b2232042bad0389be2946bcd624bb46f470f9a1fd9e24d12cde08d72d6"
+      },
+      {
+        "action": "iam:PutRolePolicy",
+        "resources": [
+          "arn:aws:iam::667961682170:role/zylorx-demo-ap-south-1"
+        ],
+        "maxCount": 1,
+        "documentSha256": "ae19e3b30b6f056e5d023a5ff4f65f66080cfbb337763aac0909e6a966380e21"
+      },
+      {
+        "action": "s3:CreateBucket",
+        "resources": [
+          "arn:aws:s3:::zylorx-demo-667961682170-ap-south-1"
+        ],
+        "maxCount": 1
+      },
+      {
+        "action": "s3:PutBucketPublicAccessBlock",
+        "resources": [
+          "arn:aws:s3:::zylorx-demo-667961682170-ap-south-1"
+        ],
+        "maxCount": 1
+      }
+    ],
+    "source": {
+      "type": "terraform-plan",
+      "planSha256": "4a4d917ea716c27efcc1582133a158aa9ea4f8767c3a58fd77ea829684e5ff31",
+      "repo": "Darshanit/Zylor-X",
+      "commit": "d9c2199525652078b4ddc88256dababcea501744"
+    }
+  },
+  "contractHash": "3aa128505285bf991f23618f2321cb705035eadf64f4c26e130e1f9ad434d16a",
+  "signatures": [
+    {
+      "keyId": "11049c5b0321bb44a0f4651bfb243a766d759be0d603a9ac965c51fb03406949",
+      "role": "approver",
+      "signedAt": "2026-12-11T14:23:50.776Z",
+      "signature": "5yUYx8vakiFQCz8RKrd20HmzLNh_pBd6KrhkkdidGU-G3LBytilU7zWSVk1uBydsagBDoqUV7lx2SGNf0O_7Cg"
+    }
+  ]
+}
