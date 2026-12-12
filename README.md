@@ -5,7 +5,7 @@ production with valid credentials, so every single call looks legitimate. Existi
 calling or whether a *plan* is compliant. This checks whether **what actually happened matches what was approved**.
 
 ```
- terraform plan ─► draft contract ─► requester signs ─► human approver signs
+ terraform plan ─► draft contract ─► (requester signs) ─► human approver signs
                                                               │
                                   broker verifies, then STS AssumeRole with a session
                                   policy = exactly the contract's effects, 15 min, ec-<hash> session name
@@ -192,6 +192,10 @@ environment) and Terraform state in S3. Setup and a step-by-step run: [docs/GITH
 - **Managed policy attachments are pinned.** An `iam:AttachRolePolicy` effect must list the exact managed policy ARNs (`policyArns`); the session policy enforces them with `iam:PolicyARN` and the broker refuses the effect without them.
 - **Apply and audit are separate jobs.** In GitHub Actions the `apply` job (broker, Terraform) never holds the evidence key or CloudTrail access; the `audit` job reconciles on a fresh runner as a separate auditor role, after the scoped credentials have expired. Code running inside `terraform apply` can still use the broker role (it shares the job's OIDC token): it cannot change Zylor-X's own roles (explicit Deny), and anything else it does through `ec-target` is reported as `orphaned`, but within the target role's ceiling it is detected rather than prevented.
 - **One region per contract.** Sessions are denied any request outside the contract's region and us-east-1 (global services), the two regions the reconciler reads.
+- **Separation of duties is opt-in.** With only approver keys in `trust.json` (the demo setup), one approver signature is enough. Add a requester key to `trust.json` and every contract then needs a requester signature from a different key as well. Signatures dated outside the contract's lifetime do not count.
+- **One issuance per contract.** Nothing stops the broker from issuing a contract twice within its window, but reconcile reports a second issuance of the same contract as `orphaned` (medium).
+- **Resource wildcards.** Wildcards in the account or region part of an ARN are refused, as is a whole resource type (`role/*`, `arn:aws:s3:::*`) unless the effect is `newResourcesOnly` or creates resources whose IDs are unknown in advance (`ec2:RunInstances`, a bucket with a computed name). `zylorx plan` refuses such contracts up front and shows broad effects under "Needs attention" in the plan run summary.
+- **Reads are broad within the contract's services.** Sessions may call `Get*`/`List*`/`Describe*` on the services the contract touches (Terraform needs them to refresh), which can reveal things like EC2 user data or Lambda environment variables of other resources. Object reads and `s3:GetDataAccess` are denied.
 - **Global services.** IAM events are recorded in us-east-1; `reconcile --live` reads the contract's region and us-east-1.
 - **Plan generator coverage.** Only the resource/operation pairs in `src/terraform.ts` are mapped. Anything else is listed as `unsupported`, and `plan` refuses to emit a contract unless `--allow-unsupported` is passed. Unknown ids at plan time (new instances, security groups) become type-wide wildcards and are reported as `broad`.
 - **Tamper evidence, made durable.** The evidence chain is signed and hash-linked, and with `EVIDENCE_BUCKET` set, contract-apply archives it as create-only segments in an S3 Object Lock bucket, next to a CloudTrail trail (see [Long-term evidence](docs/GITHUB_ACTIONS_RUN.md#long-term-evidence)). GOVERNANCE retention (the experiment default) still lets an admin delete; only COMPLIANCE mode stops that. Truncation of the newest segments is caught only against an external anchor: the optional Sigstore Rekor record of each head, or a head hash you keep elsewhere.

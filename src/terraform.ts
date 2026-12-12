@@ -6,7 +6,7 @@
  * Resource types or operations we cannot translate are reported as `unsupported`, because a
  * contract that silently omits them would make the real apply look like a violation.
  */
-import { documentHash, ingressDocument } from "./catalog.js";
+import { documentHash, ingressDocument, PUBLIC_ACCESS_BLOCK_REMOVED, publicAccessBlockDocument } from "./catalog.js";
 import { CHANGE_TAG, newContract } from "./contract.js";
 
 /** Resource types whose creation is tag-scoped in the session policy when the contract has a changeId. */
@@ -88,6 +88,14 @@ const withDoc = (action: string, r: { resource: string; broad: boolean }, value:
   const doc = isUnknown ? undefined : documentHash(value);
   return [{ action, resource: r.resource, broad: r.broad || doc === undefined, ...(doc ? { doc } : {}) }];
 };
+const PAB_FIELDS = { block_public_acls: "BlockPublicAcls", block_public_policy: "BlockPublicPolicy", ignore_public_acls: "IgnorePublicAcls", restrict_public_buckets: "RestrictPublicBuckets" } as const;
+const pabSettings = (c: Ctx): Mapped[] =>
+  withDoc(
+    "s3:PutBucketPublicAccessBlock",
+    bucket(c, "after"),
+    publicAccessBlockDocument(Object.fromEntries(Object.entries(PAB_FIELDS).map(([tf, aws]) => [aws, c.after[tf]]))),
+    Object.keys(PAB_FIELDS).some((f) => c.unknown[f]),
+  );
 const roleArnOf = (c: Ctx, name: unknown, isUnknown: unknown) =>
   known(name, isUnknown, (v) => `arn:aws:iam::${c.account}:role/${v}`, `arn:aws:iam::${c.account}:role/*`);
 
@@ -146,10 +154,10 @@ const RULES: Record<string, Rule> = {
     update: (c) => withDoc("s3:PutBucketPolicy", bucket(c, "after"), c.after.policy, c.unknown.policy),
   },
   aws_s3_bucket_public_access_block: {
-    create: (c) => one("s3:PutBucketPublicAccessBlock", bucket(c, "after")),
-    update: (c) => one("s3:PutBucketPublicAccessBlock", bucket(c, "after")),
-    // Removing the block uses the same IAM permission (see the catalog entry).
-    delete: (c) => one("s3:PutBucketPublicAccessBlock", bucket(c, "before")),
+    create: (c) => pabSettings(c),
+    update: (c) => pabSettings(c),
+    // Removing the block uses the same IAM permission (see the catalog entry), pinned to "removed".
+    delete: (c) => withDoc("s3:PutBucketPublicAccessBlock", bucket(c, "before"), PUBLIC_ACCESS_BLOCK_REMOVED, false),
   },
   aws_instance: {
     create: (c) => one("ec2:RunInstances", { resource: `arn:aws:ec2:${c.region}:${c.account}:instance/*`, broad: true }),

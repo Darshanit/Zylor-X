@@ -103,3 +103,38 @@ test("session name is derived from the contract hash", () => {
   const s = approved([bucket], k);
   assert.match(sessionNameFor(s.contractHash), /^ec-[0-9a-f]{32}$/);
 });
+
+test("wildcards in account/region, and whole resource types, are refused unless the change creates them", async () => {
+  const { validateEffects } = await import("../src/contract.js");
+  const errs = (e: EffectSpec) => validateEffects([e]).join("; ");
+  assert.match(errs({ action: "iam:PutRolePolicy", resources: ["arn:aws:iam::*:role/app"], maxCount: 1 }), /account/);
+  assert.match(errs({ action: "ec2:AuthorizeSecurityGroupIngress", resources: ["arn:aws:ec2:*:111122223333:security-group/sg-1"], maxCount: 1 }), /region/);
+  assert.match(errs({ action: "iam:PutRolePolicy", resources: ["arn:aws:iam::111122223333:role/*"], maxCount: 1 }), /whole resource type/);
+  assert.match(errs({ action: "s3:DeleteBucket", resources: ["arn:aws:s3:::*"], maxCount: 1 }), /whole resource type/);
+  assert.match(errs({ action: "ec2:AuthorizeSecurityGroupIngress", resources: ["arn:aws:ec2:us-east-1:111122223333:security-group/*"], maxCount: 1 }), /whole resource type/);
+  // fine: named, prefixed, new-only, or created with IDs not known in advance
+  assert.equal(errs({ action: "iam:PutRolePolicy", resources: ["arn:aws:iam::111122223333:role/app"], maxCount: 1 }), "");
+  assert.equal(errs({ action: "s3:CreateBucket", resources: ["arn:aws:s3:::acme-*"], maxCount: 1 }), "");
+  assert.equal(errs({ action: "ec2:AuthorizeSecurityGroupIngress", resources: ["arn:aws:ec2:us-east-1:111122223333:security-group/*"], maxCount: 1, newResourcesOnly: true }), "");
+  assert.equal(errs({ action: "ec2:RunInstances", resources: ["arn:aws:ec2:us-east-1:111122223333:instance/*"], maxCount: 1 }), "");
+});
+
+test("once trust.json lists a requester key, a requester signature from a different key is required", () => {
+  const k = keys();
+  const onlyApprover = signContract(contractWith([bucket]), k.approver, "approver");
+  assert.match(verifyContract(onlyApprover, k.trust).errors.join(), /trusted requester/);
+  assert.ok(verifyContract(approved([bucket], k), k.trust).ok);
+  // no requester keys in the trust store: approver alone is enough (single-approver setups)
+  const approverOnlyTrust = { keys: k.trust.keys.filter((x) => x.role !== "requester") };
+  assert.ok(verifyContract(onlyApprover, approverOnlyTrust).ok);
+});
+
+test("a signature dated outside the contract's lifetime does not count", () => {
+  const k = keys();
+  const c = contractWith([bucket]);
+  const late = signContract(c, k.approver, "approver", new Date(Date.parse(c.expiresAt) + 60_000));
+  const approverOnlyTrust = { keys: k.trust.keys.filter((x) => x.role !== "requester") };
+  const r = verifyContract(late, approverOnlyTrust, { ignoreWindow: true });
+  assert.ok(!r.ok);
+  assert.match(r.errors.join(), /outside the contract's validity window/);
+});

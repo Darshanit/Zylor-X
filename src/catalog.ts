@@ -177,6 +177,21 @@ export function hasDuplicateKeys(text: string): boolean {
 }
 
 type P = Record<string, any>;
+
+/** The four public access block settings, normalised (an omitted setting is false, as in AWS). */
+export function publicAccessBlockDocument(settings: unknown): Record<string, boolean> | undefined {
+  if (!settings || typeof settings !== "object") return undefined;
+  const s = settings as Record<string, unknown>;
+  const on = (k: string) => s[k] === true || s[k] === "true";
+  return {
+    BlockPublicAcls: on("BlockPublicAcls"),
+    BlockPublicPolicy: on("BlockPublicPolicy"),
+    IgnorePublicAcls: on("IgnorePublicAcls"),
+    RestrictPublicBuckets: on("RestrictPublicBuckets"),
+  };
+}
+/** Stands for DeleteBucketPublicAccessBlock, which sends no settings. */
+export const PUBLIC_ACCESS_BLOCK_REMOVED = { removed: true } as const;
 const rp = (e: CloudTrailRecord): P => (e.requestParameters ?? {}) as P;
 const rs = (e: CloudTrailRecord): P => (e.responseElements ?? {}) as P;
 const acct = (e: CloudTrailRecord) => e.recipientAccountId ?? "";
@@ -201,12 +216,18 @@ export const CATALOG: ApiSpec[] = [
   },
   // AWS authorizes DeletePublicAccessBlock with the same IAM action, so removing the block is
   // covered by (and only by) a contract effect for s3:PutBucketPublicAccessBlock.
+  // The settings (or the removal) are pinned with documentSha256, so approving "turn the block
+  // on" does not also cover "turn it off" or "remove it".
   {
     action: "s3:PutBucketPublicAccessBlock",
     eventSource: "s3.amazonaws.com",
     eventNames: ["PutBucketPublicAccessBlock", "DeleteBucketPublicAccessBlock"],
     risk: "high",
     resources: bucketArn,
+    document: (e) =>
+      e.eventName === "DeleteBucketPublicAccessBlock"
+        ? PUBLIC_ACCESS_BLOCK_REMOVED
+        : publicAccessBlockDocument(rp(e).PublicAccessBlockConfiguration),
   },
   {
     action: "ec2:RunInstances",

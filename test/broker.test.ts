@@ -34,7 +34,7 @@ test("session policy allows exactly the contract's mutating actions, plus reads"
   const ro = p.Statement.find((s) => s.Sid === "ReadOnly")!;
   assert.ok(ro.Action.every((a) => /:(Get|List|Describe)\*$/.test(a)));
   // bucket contents stay unreadable
-  assert.deepEqual(p.Statement.find((s) => s.Sid === "NoObjectReads"), { Sid: "NoObjectReads", Effect: "Deny", Action: ["s3:GetObject*"], Resource: ["*"] });
+  assert.deepEqual(p.Statement.find((s) => s.Sid === "NoObjectReads"), { Sid: "NoObjectReads", Effect: "Deny", Action: ["s3:GetObject*", "s3:GetDataAccess"], Resource: ["*"] });
 });
 
 test("session policy can include Terraform state objects and still blocks other object reads", () => {
@@ -47,7 +47,7 @@ test("session policy can include Terraform state objects and still blocks other 
     Action: ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
     Resource: state,
   });
-  assert.deepEqual(p.Statement.find((s) => s.Sid === "NoObjectReads"), { Sid: "NoObjectReads", Effect: "Deny", Action: ["s3:GetObject*"], NotResource: state });
+  assert.deepEqual(p.Statement.find((s) => s.Sid === "NoObjectReads"), { Sid: "NoObjectReads", Effect: "Deny", Action: ["s3:GetObject*", "s3:GetDataAccess"], NotResource: state });
   assert.throws(() => buildSessionPolicy(approved(effects, k).contract, { stateObjects: ["*"] }), /S3 object ARN/);
   assert.throws(() => buildSessionPolicy(approved(effects, k).contract, { stateObjects: ["arn:aws:s3:::acme-tfstate"] }), /S3 object ARN/);
 });
