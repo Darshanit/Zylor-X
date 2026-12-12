@@ -131,9 +131,13 @@ reconcile, or read CloudTrail; anything it does with the broker is reported as `
    so it can never replace `trust.json`, the built CLI or the contract. Contracts planned before
    this check existed have no `tfplanSha256` and are refused: plan again.
 4. The `apply` job applies with the scoped session (the log prints an `assumed-role/ec-target/ec-...`
-   ARN) and hands only an issuance record (no secrets) to the `audit` job. The `audit` job waits until
-   the scoped credentials have expired plus 5 minutes (about 15-20 minutes after the apply), and until
-   every approved effect is visible in CloudTrail, then reconciles. Expected result: `CLEAN: 8 matched, 0 unattested,
+   ARN) and hands only an issuance record (no secrets) to the `audit` job. The scoped credentials stop
+   working 5 minutes after they are issued (STS cannot issue them for less than 15 minutes, so the
+   session policy denies everything after that deadline). The `audit` job waits until then plus
+   5 minutes for CloudTrail, and until every approved effect is visible, then reconciles: about
+   10 minutes in all. You only need to approve the `apply` job; the audit finishes on its own.
+   If a large apply needs longer than 5 minutes, set the repo variable `APPLY_MINUTES` (up to 15),
+   otherwise it is cut off halfway. Expected result: `CLEAN: 8 matched, 0 unattested,
    0 attempted-denied, 0 orphaned`. IAM events are read from us-east-1, where CloudTrail records them. The `evidence` artifact holds `evidence.jsonl` and `reconcile-report.json`. With
    `EVIDENCE_BUCKET` set, the run summary also shows the new chain head and the archived segment.
 

@@ -49,6 +49,7 @@ jobs:
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
       TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      APPLY_MINUTES: ${{ vars.APPLY_MINUTES }}
       SIGNED: ${{ inputs.signed_contract }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -116,8 +117,11 @@ jobs:
       - name: Issue contract-scoped credentials
         id: issue
         run: |
+          # The credentials stop working APPLY_MINUTES after issue (default 5), so the audit can start
+          # sooner. Raise the repo variable if a large apply needs longer, or it is cut off halfway.
           node dist/cli.js issue --in "$SIGNED" --trust trust.json \
-            --state-object "arn:aws:s3:::$TF_STATE_BUCKET/app/*" --record issuance.json --format github
+            --state-object "arn:aws:s3:::$TF_STATE_BUCKET/app/*" --usable-minutes "${APPLY_MINUTES:-5}" \
+            --record issuance.json --format github
 
       - name: Terraform apply (runs with the scoped session, not the broker)
         working-directory: infra/app
@@ -193,19 +197,20 @@ jobs:
           node dist/cli.js evidence-append --evidence-log evidence.jsonl --evidence-key evidence.key.json "${head[@]}" \
             --type "$RECORD_TYPE" --subject "$(jq -r .contractHash "$SIGNED")" --data-file issuance/issuance.json
 
-      - name: Wait until the credentials have expired and CloudTrail has caught up
+      - name: Wait until the credentials have stopped working and CloudTrail has caught up
         if: env.RECORD_TYPE == 'credentials-issued'
         run: |
           # Reconciling while the session still works, or as soon as the approved effects show up,
-          # would miss calls made or delivered later. Wait for expiry + 5 minutes, and until every
+          # would miss calls made or delivered later. Wait until the credentials stopped working
+          # (the usable-time deadline, or expiry) + 5 minutes for CloudTrail, and until every
           # approved effect is visible, but at most 20 minutes beyond that.
-          exp=$(date -d "$(jq -r .expiration issuance/issuance.json)" +%s)
+          exp=$(date -d "$(jq -r '.usableUntil // .expiration' issuance/issuance.json)" +%s)
           ready=$((exp + 300)); cap=$((ready + 1200))
           while :; do
             node dist/cli.js reconcile --in "$SIGNED" --trust trust.json --live --out probe.json > /dev/null || true
             left=$(jq '.unusedEffects | length' probe.json 2>/dev/null || echo "?")
             now=$(date +%s)
-            echo "$(date -u +%H:%M:%S): $left approved effect(s) not seen yet; credentials expired + 5 min in $(( ready > now ? ready - now : 0 ))s"
+            echo "$(date -u +%H:%M:%S): $left approved effect(s) not seen yet; credentials stopped + 5 min in $(( ready > now ? ready - now : 0 ))s"
             if [ "$now" -ge "$ready" ] && [ "$left" = "0" ]; then break; fi
             if [ "$now" -ge "$cap" ]; then echo "stopped waiting; reconciling with what CloudTrail has"; break; fi
             sleep 60

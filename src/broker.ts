@@ -150,7 +150,7 @@ export function buildSessionPolicy(contract: Contract, opts: SessionPolicyOption
   // logged). The reconciler reads exactly these two regions, so a call anywhere else would be unseen.
   const regions = [...new Set([contract.target.region, "us-east-1"])].sort();
   statement.push({
-    Sid: "OnlyContractRegions",
+    Sid: "Regions",
     Effect: "Deny",
     Action: ["*"],
     Resource: ["*"],
@@ -162,6 +162,12 @@ export function buildSessionPolicy(contract: Contract, opts: SessionPolicyOption
 export interface IssueOptions extends SessionPolicyOptions {
   now?: Date;
   durationSeconds?: number;
+  /**
+   * Stop the credentials working this many seconds after issue (STS cannot issue them for less
+   * than 15 minutes, but the session policy can deny everything after a deadline). Lets the
+   * audit start sooner. Too short and a slow apply is cut off halfway.
+   */
+  usableSeconds?: number;
   evidence?: EvidenceLog;
 }
 
@@ -172,6 +178,8 @@ export interface IssueResult {
   issuedAt: string;
   policy: IamPolicy;
   approvers: string[];
+  /** When the credentials stop working: the deadline if one was set, else their expiry. */
+  usableUntil: string;
 }
 
 export async function issueCredentials(
@@ -188,9 +196,24 @@ export async function issueCredentials(
   }
 
   const policy = buildSessionPolicy(signed.contract, opts.stateObjects ? { stateObjects: opts.stateObjects } : {});
+  let deadline: Date | undefined;
+  if (opts.usableSeconds !== undefined) {
+    if (!Number.isInteger(opts.usableSeconds) || opts.usableSeconds < 60 || opts.usableSeconds > MIN_DURATION_SECONDS) {
+      throw new Error(`usableSeconds must be a whole number from 60 to ${MIN_DURATION_SECONDS}`);
+    }
+    deadline = new Date(Math.floor(now.getTime() / 1000) * 1000 + opts.usableSeconds * 1000);
+    policy.Statement.push({
+      Sid: "Until",
+      Effect: "Deny",
+      Action: ["*"],
+      Resource: ["*"],
+      Condition: { DateGreaterThan: { "aws:CurrentTime": deadline.toISOString().replace(".000Z", "Z") } },
+    });
+  }
   const policyJson = JSON.stringify(policy);
   if (policyJson.length > MAX_POLICY_CHARS) {
-    throw new Error(`session policy is ${policyJson.length} chars (limit ${MAX_POLICY_CHARS}); split the change into several contracts`);
+    const hint = deadline ? " (or issue without a usable-time limit, which adds ~140 chars)" : "";
+    throw new Error(`session policy is ${policyJson.length} chars (limit ${MAX_POLICY_CHARS}); split the change into several contracts${hint}`);
   }
 
   const remaining = Math.floor((Date.parse(signed.contract.expiresAt) - now.getTime()) / 1000);
@@ -204,6 +227,7 @@ export async function issueCredentials(
     DurationSeconds: duration,
   });
 
+  const usableUntil = deadline && deadline < credentials.expiration ? deadline : credentials.expiration;
   opts.evidence?.append(
     "credentials-issued",
     signed.contractHash,
@@ -212,9 +236,18 @@ export async function issueCredentials(
       roleArn: signed.contract.target.roleArn,
       approvers: verdict.approverKeyIds,
       expiration: credentials.expiration.toISOString(),
+      usableUntil: usableUntil.toISOString(),
       policy,
     },
     now,
   );
-  return { credentials, sessionName, roleArn: signed.contract.target.roleArn, issuedAt: now.toISOString(), policy, approvers: verdict.approverKeyIds };
+  return {
+    credentials,
+    sessionName,
+    roleArn: signed.contract.target.roleArn,
+    issuedAt: now.toISOString(),
+    policy,
+    approvers: verdict.approverKeyIds,
+    usableUntil: usableUntil.toISOString(),
+  };
 }
