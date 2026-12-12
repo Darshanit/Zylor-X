@@ -117,6 +117,13 @@ a plain overwrite (bucket policy `CreateOnly`) and deleting a locked version (Ob
 verifies, and that a contract which explicitly approves `s3:DeleteBucket` on the evidence bucket is still
 denied (`ec-target`'s `NoEvidenceAccess`). It removes its objects afterwards with the governance bypass.
 
+Result (2026-12-12, ap-south-1): `npm run live` passed all four tests, the archive test with 6/6 checks
+(fork refused with 412 PreconditionFailed; overwrite, locked delete and the approved `DeleteBucket` all
+AccessDenied). Through GitHub Actions with `EVIDENCE_BUCKET` and `EVIDENCE_ANCHOR=rekor` set, a create
+run (CLEAN, 8 matched) archived `chain/000000000000.jsonl` (seq 0-1) and the teardown run (CLEAN,
+6 matched) continued from its head into `chain/000000000002.jsonl` (seq 2-3); the archive verified as
+4 entries in 2 segments, and each head was anchored in Rekor under `anchors/`.
+
 ### Results (2026-12-11, ap-south-1, Terraform AWS provider 6.75.0)
 
 **Laptop experiment (`run.ts`).** All four scenarios were classified as expected, with real STS, S3 and CloudTrail:
