@@ -194,9 +194,14 @@ data "aws_iam_policy_document" "broker_permissions" {
   dynamic "statement" {
     for_each = var.create_evidence_archive ? [1] : []
     content {
-      sid       = "EvidenceReadAppend"
-      actions   = ["s3:GetObject", "s3:PutObject"]
-      resources = ["${local.evidence_bucket_arn}/chain/*", "${local.evidence_bucket_arn}/anchors/*"]
+      sid     = "EvidenceReadAppend"
+      actions = ["s3:GetObject", "s3:PutObject"]
+      # only names the archive itself uses (12-digit sequence numbers), not arbitrary keys
+      resources = [
+        "${local.evidence_bucket_arn}/chain/????????????.jsonl",
+        "${local.evidence_bucket_arn}/anchors/????????????.txt",
+        "${local.evidence_bucket_arn}/anchors/????????????.sigstore.json",
+      ]
     }
   }
 }

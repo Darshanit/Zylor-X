@@ -217,3 +217,22 @@ test("with a changeId the contract carries it, and a new security group must be 
   // without a changeId nothing is required
   assert.deepEqual(contractFromPlan({ resource_changes: [sg(null)] }, opts).untagged, []);
 });
+
+test("a managed policy attachment pins the policy ARN; an unknown ARN is broad and unpinned", () => {
+  const ro = "arn:aws:iam::aws:policy/ReadOnlyAccess";
+  const known = contractFromPlan({ resource_changes: [rc("aws_iam_role_policy_attachment.a", "aws_iam_role_policy_attachment", ["create"], null, { role: "demo", policy_arn: ro })] }, opts);
+  assert.deepEqual(known.contract.effects[0]!.policyArns, [ro]);
+  assert.deepEqual(known.broad, []);
+  const unknown = contractFromPlan(
+    { resource_changes: [rc("aws_iam_role_policy_attachment.a", "aws_iam_role_policy_attachment", ["create"], null, { role: "demo" }, { policy_arn: true })] },
+    opts,
+  );
+  assert.equal(unknown.contract.effects[0]!.policyArns, undefined);
+  assert.deepEqual(unknown.broad, ["aws_iam_role_policy_attachment.a"]);
+});
+
+test("the binary plan and lock file hashes are carried into the contract source", () => {
+  const r = contractFromPlan({ resource_changes: [] }, { ...opts, tfplanSha256: "t".repeat(64), lockSha256: "l".repeat(64) });
+  assert.equal(r.contract.source?.tfplanSha256, "t".repeat(64));
+  assert.equal(r.contract.source?.lockSha256, "l".repeat(64));
+});

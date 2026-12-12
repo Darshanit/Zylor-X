@@ -1,0 +1,102 @@
+# Security review brief
+
+Zylor-X is meant to guarantee one thing: **a production cloud change can only do what a human approved,
+and anything else is either blocked by AWS or reported.** This brief is for someone willing to try to
+break that. Everything runs in a disposable AWS account; you never need access to ours.
+
+## What a break looks like
+
+Any of these is a real finding:
+
+1. **Wider credentials.** A validly signed contract yields STS credentials that can do something the
+   contract's effects do not allow (another action, another resource, another security group).
+2. **Unsigned or wrongly signed change.** Credentials issued for a contract that no trusted approver
+   signed, that has expired, or that was signed for something else (replay, role confusion, a
+   canonicalization trick).
+3. **Silent drift.** A change does something not approved and `reconcile` still says `CLEAN`.
+4. **Bypassing the gate.** In the GitHub flow: applying without the `production` approval, applying a
+   plan other than the one in the signed contract, or acting as the broker from anywhere other than
+   `contract-apply` on `main`.
+5. **Evidence tampering.** Editing, reordering, dropping or forking archived evidence without
+   `evidence-verify` failing (beyond the limits stated below).
+6. **Secret exposure.** The evidence signing key or the scoped credentials leaking from a workflow run.
+
+Out of scope: an attacker who already has administrator rights in the AWS account or owner rights on
+the GitHub repo (they can change the rules themselves), denial of service, and the limits listed below.
+
+## Stated limits (not findings)
+
+From the README's "Known limits":
+- Only management events are reconciled (no S3 data events). Reconcile reads CloudTrail `LookupEvents`
+  (90 days); the archived trail is not yet read by the reconciler.
+- Policy documents and security-group rule contents (`documentSha256`) are checked after the fact, not
+  prevented, because IAM has no condition key for them.
+- Security groups created by a change are pinned by the `zylorx-change` tag; without a `changeId`
+  this falls back to after-the-fact checks.
+- With the default GOVERNANCE retention, an account admin can delete evidence; only COMPLIANCE stops that.
+- Truncating the newest evidence is only detectable against an external anchor (Rekor or a hash kept elsewhere).
+- Only the Terraform resource types in `src/terraform.ts` are mapped; others are refused unless
+  `--allow-unsupported` is passed.
+
+If you find that a stated limit is worse than described, that is a finding.
+
+## Where to look
+
+| Area | Files | Questions |
+|---|---|---|
+| Contract signing | `src/contract.ts`, `src/canonical.ts`, `src/crypto.ts`, `trust.json` | Canonicalization, domain separation, key roles, time window, plan binding |
+| Credential broker | `src/broker.ts`, `src/catalog.ts` | Session policy built from effects: wildcards, ARNs, conditions, size limit, read-only and state access |
+| Reconciler | `src/reconciler.ts`, `src/catalog.ts`, `src/aws.ts` | Event-to-effect matching, session identification, time window, regions, error codes, document hashes |
+| Plan to contract | `src/terraform.ts` | Can a plan produce a contract narrower than what Terraform will actually call? |
+| AWS setup | `infra/terraform/main.tf` | Role trust (OIDC subject, environment, session names), the target role's ceiling and denies, broker rights, evidence bucket policy |
+| GitHub flow | `.github/workflows/contract-plan.yml`, `contract-apply.yml` | Inputs, artifacts, `plan_run_id`, environment gate, secret handling, action pinning |
+| Evidence | `src/evidence.ts`, `src/archive.ts` | Chain verification, segment continuation, create-only writes, key rotation |
+
+## Setting up your own copy
+
+You need an AWS account you can throw away, Node 20+, Terraform 1.5+, and a GitHub fork.
+
+1. `npm ci && npm test` (unit tests need no AWS).
+2. Follow [GITHUB_ACTIONS_RUN.md](GITHUB_ACTIONS_RUN.md) sections 1-3 with your own account id, region,
+   repo and GitHub ids. Add your IAM user to `local_operator_arns` to run the laptop experiments.
+3. `npm run live` runs the real-AWS experiments in `experiments/live-aws/` (S3, IAM, security-group and
+   evidence-archive tests). They are good templates for a proof of concept: they issue scoped
+   credentials from a contract, act with them, then reconcile.
+4. Tear down with `terraform destroy` (see section 6 of the run guide).
+
+Costs are fractions of a cent per run; the trail and buckets are free-tier sized.
+
+## Reporting
+
+Please report privately: GitHub **Security → Report a vulnerability** on
+[Darshanit/Zylor-X](https://github.com/Darshanit/Zylor-X). Include the contract (or how to make it),
+the commands or proof-of-concept script, and what you expected versus what happened. Findings that
+do not break anything above but would make it sturdier are welcome as normal issues.
+
+## Review history
+
+### 2026-12-12: AI review (separate agent with no build context), whole repository
+
+17 findings, each checked against the code before acting. Status:
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| 1 | critical | contract-apply unpacked the plan artifact over the workspace (could replace `trust.json`, `dist/`, the contract) and took any run id | **Fixed**: own directory, plan run must be contract-plan / workflow_dispatch / main / success, contract must be committed |
+| 2 | high | `planSha256` covered `plan.json` but not the binary `tfplan` that is applied | **Fixed**: `tfplanSha256` and `lockSha256` in the contract, checked before apply |
+| 3 | high | Code running during `terraform apply` shares the job with the broker's OIDC token and the evidence key; the target role's ceiling allows IAM attach/put on `*` | Open (next batch: split jobs, tighten the ceiling) |
+| 4 | high | Another `ec-*` session of the target role was never reported, so a broker bypass with an `ec-` name was invisible | **Fixed**: any other session (and any other AssumeRole of the target role) in the window is `orphaned` |
+| 5 | high | `iam:AttachRolePolicy` accepted any managed policy | **Fixed**: `policyArns` required, enforced with `iam:PolicyARN`, checked by reconcile |
+| 6 | medium | Public access block settings not hashed; Delete matched a Put effect | Open (needs real CloudTrail samples) |
+| 7 | medium | Rule hash dropped source groups given by name / account | **Fixed** |
+| 8 | medium | Reconcile runs once, while credentials still work, and stops waiting early | Open (next batch) |
+| 9 | medium | No region condition; only the contract region and us-east-1 are read | Open (next batch) |
+| 10 | medium | Junk object in `chain/` crashed archiving | **Fixed**: head walk refuses broken archives; broker may only write 12-digit names. A junk object still blocks archiving (loudly) |
+| 11 | medium/low | Weak over-broad check; broad effects not shown to approver; unknown documents dropped silently | Open |
+| 12 | low | Duplicate JSON keys let a document hash like the approved one | **Fixed**: documents with duplicate keys have no hash (fail closed) |
+| 13 | low | Read-only grants wider than needed (Lambda env vars, userData, bucket listings) | Open |
+| 14 | low | A contract can be issued many times within its window | Open |
+| 15 | low | Requester signature never required | Open |
+| 16 | low | Broker trust checks only the environment; actions pinned by tag | Open (next batch) |
+| 17 | info | "Own session" decided by name suffix only | **Fixed**: must also be the target role |
+
+`docs/REVIEW_NOTES.md` describes an earlier prototype and is kept for history only.

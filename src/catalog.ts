@@ -73,7 +73,9 @@ function ruleSetFromCloudTrail(e: CloudTrailRecord): { rules: IngressRule[] } | 
       toPort: num(p.toPort),
       cidrIpv4: listOf(p.ipRanges).map((r) => r.cidrIp).filter(Boolean),
       cidrIpv6: listOf(p.ipv6Ranges).map((r) => r.cidrIpv6).filter(Boolean),
-      groups: listOf(p.groups).map((g) => g.groupId).filter(Boolean),
+      // Every referenced group counts, also by name or account (the default VPC accepts names),
+      // so an extra source group always changes the hash.
+      groups: listOf(p.groups).map((g) => (g.groupId ? String(g.groupId) : `name:${g.groupName ?? "?"}`) + (g.userId ? `@${g.userId}` : "")),
       prefixLists: listOf(p.prefixListIds).map((x) => x.prefixListId).filter(Boolean),
     })),
   );
@@ -87,18 +89,91 @@ function ruleSetFromCloudTrail(e: CloudTrailRecord): { rules: IngressRule[] } | 
 export function documentHash(doc: unknown): string | undefined {
   let v = doc;
   if (typeof doc === "string") {
+    const text = /^\s*[{[]/.test(doc) ? doc : safeDecode(doc);
+    if (text === undefined || hasDuplicateKeys(text)) return undefined; // ambiguous: parsers disagree on which value wins
     try {
-      v = JSON.parse(doc);
+      v = JSON.parse(text);
     } catch {
-      try {
-        v = JSON.parse(decodeURIComponent(doc));
-      } catch {
-        return undefined;
-      }
+      return undefined;
     }
   }
   if (v === null || typeof v !== "object") return undefined;
   return sha256Hex(canonicalize(v));
+}
+
+function safeDecode(s: string): string | undefined {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * True if any JSON object in the text repeats a key. JSON.parse silently keeps the last value,
+ * so a document with a duplicated "Statement" could hash like the approved one while another
+ * parser (the one AWS uses) reads the other value. Returns true for unparseable text as well.
+ */
+export function hasDuplicateKeys(text: string): boolean {
+  let i = 0;
+  const ws = () => {
+    while (i < text.length && " \t\n\r".includes(text[i]!)) i++;
+  };
+  const str = (): string => {
+    const start = i++;
+    while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1;
+    i++;
+    return JSON.parse(text.slice(start, i)) as string;
+  };
+  const value = (depth: number): boolean => {
+    if (depth > 64) throw new Error("too deep");
+    ws();
+    const ch = text[i];
+    if (ch === "{") {
+      i++;
+      const keys = new Set<string>();
+      ws();
+      if (text[i] === "}") return (i++, false);
+      for (;;) {
+        ws();
+        if (text[i] !== '"') throw new Error("key");
+        const k = str();
+        if (keys.has(k)) return true;
+        keys.add(k);
+        ws();
+        if (text[i++] !== ":") throw new Error(":");
+        if (value(depth + 1)) return true;
+        ws();
+        const sep = text[i++];
+        if (sep === "}") return false;
+        if (sep !== ",") throw new Error(",");
+      }
+    }
+    if (ch === "[") {
+      i++;
+      ws();
+      if (text[i] === "]") return (i++, false);
+      for (;;) {
+        if (value(depth + 1)) return true;
+        ws();
+        const sep = text[i++];
+        if (sep === "]") return false;
+        if (sep !== ",") throw new Error(",");
+      }
+    }
+    if (ch === '"') return (str(), false);
+    const m = /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(text.slice(i));
+    if (!m) throw new Error("value");
+    i += m[0].length;
+    return false;
+  };
+  try {
+    const dup = value(0);
+    ws();
+    return dup || i !== text.length;
+  } catch {
+    return true;
+  }
 }
 
 type P = Record<string, any>;

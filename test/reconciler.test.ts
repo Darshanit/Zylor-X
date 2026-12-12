@@ -76,8 +76,54 @@ test("orphaned: the target role used outside any contract session", () => {
   const otherContract = ev(create("acme-z"), "ec-" + "f".repeat(32)); // belongs to some other contract
   const read = ev({ eventSource: "s3.amazonaws.com", eventName: "ListBuckets" }, "alice-laptop");
   const r = reconcile(signed, [sneaky, otherContract, read, ev(create("acme-ok"), session)]);
-  assert.deepEqual(r.findings.map((f) => f.kind), ["orphaned"]);
+  // Another "ec-*" session is not trusted as some other contract's: anyone holding the broker role
+  // can pick that name. Both bypasses are reported.
+  assert.deepEqual(r.findings.map((f) => f.kind), ["orphaned", "orphaned"]);
   assert.equal(r.findings[0]!.severity, "critical");
+  assert.match(r.findings[1]!.reason, /not issued for this contract/);
+});
+
+test("orphaned: assuming the target role under any other session name is reported", () => {
+  const { signed, session } = setup();
+  const assume = (name: string) => ({
+    eventID: `assume-${name}`,
+    eventTime: new Date().toISOString(),
+    eventSource: "sts.amazonaws.com",
+    eventName: "AssumeRole",
+    readOnly: true,
+    userIdentity: { type: "AssumedRole", arn: `arn:aws:sts::${ACCOUNT}:assumed-role/zylorx-broker/GitHubActions` },
+    requestParameters: { roleArn: signed.contract.target.roleArn, roleSessionName: name },
+  });
+  const r = reconcile(signed, [assume(session), assume("ec-attacker"), assume("laptop")]);
+  assert.deepEqual(r.findings.map((f) => [f.kind, f.severity]), [
+    ["orphaned", "high"],
+    ["orphaned", "high"],
+  ]);
+});
+
+test("a session named like this contract's but on another role is not this contract's session", () => {
+  const { signed, session } = setup();
+  const impostor = ev(create("acme-x"), session);
+  impostor.userIdentity = { type: "AssumedRole", arn: `arn:aws:sts::${ACCOUNT}:assumed-role/other-role/${session}`, principalId: `AROAOTHER:${session}` };
+  const r = reconcile(signed, [impostor]);
+  assert.equal(r.matched.length, 0);
+  assert.equal(r.verdict, "clean"); // not the target role: out of scope, and it adds nothing to "created"
+});
+
+test("iam:AttachRolePolicy only matches the approved managed policy", () => {
+  const k = keys();
+  const roleArn = `arn:aws:iam::${ACCOUNT}:role/app`;
+  const signed = approved(
+    [{ action: "iam:AttachRolePolicy", resources: [roleArn], maxCount: 2, policyArns: ["arn:aws:iam::aws:policy/ReadOnlyAccess"] }],
+    k,
+  );
+  const session = sessionNameFor(signed.contractHash);
+  const attach = (policyArn: string) =>
+    ev({ eventSource: "iam.amazonaws.com", eventName: "AttachRolePolicy", requestParameters: { roleName: "app", policyArn } }, session);
+  const r = reconcile(signed, [attach("arn:aws:iam::aws:policy/ReadOnlyAccess"), attach("arn:aws:iam::aws:policy/AdministratorAccess")]);
+  assert.equal(r.matched.length, 1);
+  assert.deepEqual(r.findings.map((f) => f.kind), ["unattested"]);
+  assert.match(r.findings[0]!.reason, /AdministratorAccess/);
 });
 
 test("orphaned events outside the contract window are ignored", () => {

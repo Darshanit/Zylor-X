@@ -1,4 +1,4 @@
-# Review notes (rev 1)
+# Review notes (rev 1) — historical: describes an earlier prototype, not the current code. Current review: SECURITY_REVIEW.md
 
 ## Fixed in this revision
 | ID | Issue | Fix |
