@@ -34,7 +34,7 @@ test("session policy allows exactly the contract's mutating actions, plus reads"
   const ro = p.Statement.find((s) => s.Sid === "ReadOnly")!;
   assert.ok(ro.Action.every((a) => /:(Get|List|Describe)\*$/.test(a)));
   // bucket contents stay unreadable
-  assert.deepEqual(p.Statement.at(-1), { Sid: "NoObjectReads", Effect: "Deny", Action: ["s3:GetObject*"], Resource: ["*"] });
+  assert.deepEqual(p.Statement.find((s) => s.Sid === "NoObjectReads"), { Sid: "NoObjectReads", Effect: "Deny", Action: ["s3:GetObject*"], Resource: ["*"] });
 });
 
 test("session policy can include Terraform state objects and still blocks other object reads", () => {
@@ -47,7 +47,7 @@ test("session policy can include Terraform state objects and still blocks other 
     Action: ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
     Resource: state,
   });
-  assert.deepEqual(p.Statement.at(-1), { Sid: "NoObjectReads", Effect: "Deny", Action: ["s3:GetObject*"], NotResource: state });
+  assert.deepEqual(p.Statement.find((s) => s.Sid === "NoObjectReads"), { Sid: "NoObjectReads", Effect: "Deny", Action: ["s3:GetObject*"], NotResource: state });
   assert.throws(() => buildSessionPolicy(approved(effects, k).contract, { stateObjects: ["*"] }), /S3 object ARN/);
   assert.throws(() => buildSessionPolicy(approved(effects, k).contract, { stateObjects: ["arn:aws:s3:::acme-tfstate"] }), /S3 object ARN/);
 });
@@ -164,7 +164,23 @@ test("without a changeId the policy is unchanged (no tag conditions)", () => {
   const k = keys();
   const sg = "arn:aws:ec2:us-east-1:111122223333:security-group/*";
   const p = buildSessionPolicy(approved([{ action: "ec2:CreateSecurityGroup", resources: [sg], maxCount: 1, newResourcesOnly: true }], k).contract);
-  assert.ok(p.Statement.every((s) => !s.Condition));
+  assert.ok(p.Statement.filter((s) => s.Effect === "Allow").every((s) => !s.Condition));
+});
+
+test("sessions are denied everything outside the contract's region and us-east-1", () => {
+  const k = keys();
+  const deny = (region: string) => {
+    const c = approved(effects, k).contract;
+    return buildSessionPolicy({ ...c, target: { ...c.target, region } }).Statement.find((s) => s.Sid === "OnlyContractRegions");
+  };
+  assert.deepEqual(deny("ap-south-1"), {
+    Sid: "OnlyContractRegions",
+    Effect: "Deny",
+    Action: ["*"],
+    Resource: ["*"],
+    Condition: { StringNotEquals: { "aws:RequestedRegion": ["ap-south-1", "us-east-1"] } },
+  });
+  assert.deepEqual(deny("us-east-1")!.Condition, { StringNotEquals: { "aws:RequestedRegion": "us-east-1" } });
 });
 
 test("changeId format is validated", () => {

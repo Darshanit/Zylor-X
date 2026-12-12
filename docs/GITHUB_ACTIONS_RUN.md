@@ -40,8 +40,8 @@ aws cloudtrail lookup-events --region ap-south-1 \
   --max-results 1 --query 'Events[].CloudTrailEvent' --output text | jq -r .userIdentity.userName
 ```
 
-This creates 16 resources: the GitHub OIDC provider, the `zylorx-plan`, `zylorx-broker` and `ec-target`
-roles with their policies, the Terraform state bucket (versioned, private, TLS-only), and the long-term
+This creates 18 resources: the GitHub OIDC provider, the `zylorx-plan`, `zylorx-broker`,
+`zylorx-auditor` and `ec-target` roles with their policies, the Terraform state bucket (versioned, private, TLS-only), and the long-term
 evidence store: the `zylorx-evidence-<account>-<region>` bucket (S3 Object Lock, create-only, TLS-only)
 and a multi-region CloudTrail trail delivering into it (see "Long-term evidence" below). Pass
 `-var create_trail=false` if the account already has a trail, or `-var create_evidence_archive=false`
@@ -72,15 +72,27 @@ node dist/cli.js trust-init --add approver=$HOME/zylorx-keys/approver.key.json -
 | `AWS_ACCOUNT_ID` | `667961682170` |
 | `PLAN_ROLE_ARN` | `terraform output plan_role_arn` |
 | `BROKER_ROLE_ARN` | `terraform output broker_role_arn` |
+| `AUDITOR_ROLE_ARN` | `terraform output auditor_role_arn` |
 | `TARGET_ROLE_ARN` | `terraform output target_role_arn` |
 | `TF_STATE_BUCKET` | `terraform output state_bucket` |
 | `EVIDENCE_BUCKET` | `terraform output evidence_bucket` (optional: without it, evidence lives only in the run artifact) |
 | `EVIDENCE_ANCHOR` | `rekor` (optional: also record each new chain head in Sigstore's public Rekor log) |
 
-**Settings → Environments → New environment → `production`:**
+**Settings → Environments → New environment → `production`** (the `apply` job: broker, Terraform):
 - Required reviewers: yourself. Leave "Prevent self-review" off, since you are the only reviewer.
 - Deployment branches and tags: Selected branches → `main`.
+- No secrets. (Delete `EVIDENCE_KEY_JSON` here if an older setup put it here.)
+
+**Settings → Environments → New environment → `evidence`** (the `audit` job: CloudTrail, evidence):
+- No required reviewers (it runs after the approved apply, without a second prompt).
+- Deployment branches and tags: Selected branches → `main`. This matters: the evidence key and the
+  auditor role must only be reachable from workflows on `main`.
 - Environment secret `EVIDENCE_KEY_JSON`: the full contents of `~/zylorx-keys/evidence.key.json`.
+
+Why two environments: code that runs during `terraform apply` (a provider, a module, a provisioner)
+runs in the `apply` job and can reach whatever that job can. Keeping the evidence key and the
+auditor role in a separate job on a fresh runner means such code cannot forge evidence, skip the
+reconcile, or read CloudTrail; anything it does with the broker is reported as `orphaned`.
 
 ## 4. Run it
 
@@ -117,8 +129,10 @@ node dist/cli.js trust-init --add approver=$HOME/zylorx-keys/approver.key.json -
    contract (and its commit matches the plan run). The artifact is unpacked into its own directory,
    so it can never replace `trust.json`, the built CLI or the contract. Contracts planned before
    this check existed have no `tfplanSha256` and are refused: plan again.
-4. The job applies with the scoped session (the log prints an `assumed-role/ec-target/ec-...` ARN),
-   then polls CloudTrail for up to 20 minutes. Expected result: `CLEAN: 8 matched, 0 unattested,
+4. The `apply` job applies with the scoped session (the log prints an `assumed-role/ec-target/ec-...`
+   ARN) and hands only an issuance record (no secrets) to the `audit` job. The `audit` job waits until
+   the scoped credentials have expired plus 5 minutes (about 15-20 minutes after the apply), and until
+   every approved effect is visible in CloudTrail, then reconciles. Expected result: `CLEAN: 8 matched, 0 unattested,
    0 attempted-denied, 0 orphaned`. IAM events are read from us-east-1, where CloudTrail records them. The `evidence` artifact holds `evidence.jsonl` and `reconcile-report.json`. With
    `EVIDENCE_BUCKET` set, the run summary also shows the new chain head and the archived segment.
 

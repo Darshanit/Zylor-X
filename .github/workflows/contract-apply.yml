@@ -1,20 +1,23 @@
-# Apply a Terraform plan only through an approved effect contract, then reconcile.
+# Apply a Terraform plan only through an approved effect contract, then audit it.
 #
 # Flow (details in docs/GITHUB_ACTIONS_RUN.md)
 #   1. `contract-plan` plans infra/app, drafts a contract and uploads both as the `tfplan` artifact.
 #   2. A human reviews contract.json, signs it locally with their approver key
 #        npx zylorx sign --in contract.json --key approver.key.json --role approver --out contracts/<id>.signed.json
 #      and merges it to main through a PR.
-#   3. This workflow (gated by the `production` environment's required reviewer) verifies the signed
-#      contract, gets scoped credentials, applies the SAME plan, waits for CloudTrail, reconciles and
-#      fails the job on any finding.
+#   3. Job `apply` (gated by the `production` environment's required reviewer) checks where the plan
+#      came from, verifies the signed contract against it, gets scoped credentials from the broker
+#      and applies the SAME plan. It holds no evidence key and cannot read CloudTrail.
+#   4. Job `audit` runs afterwards on a fresh runner, in the `evidence` environment, as the auditor
+#      role (CloudTrail + evidence archive only). It waits until the scoped credentials have expired
+#      and CloudTrail has caught up, reconciles, signs the evidence and fails on any finding. Code
+#      that ran during `terraform apply` cannot reach this job, its key or its role.
+#   5. If EVIDENCE_BUCKET is set, the evidence continues the archived chain in that Object Lock
+#      bucket; if EVIDENCE_ANCHOR is `rekor`, the new chain head is also recorded in Sigstore's Rekor.
 #
-#   4. If the repo variable EVIDENCE_BUCKET is set, the run's evidence continues the archived chain and
-#      is archived to that Object Lock bucket. If EVIDENCE_ANCHOR is `rekor`, the new chain head is also
-#      signed with the workflow's GitHub identity and recorded in Sigstore's public Rekor log.
-#
-# Required: repo variables AWS_REGION, BROKER_ROLE_ARN, TF_STATE_BUCKET; a protected environment named
-# `production` with secret EVIDENCE_KEY_JSON; committed `trust.json` (public keys only).
+# Required: repo variables AWS_REGION, BROKER_ROLE_ARN, AUDITOR_ROLE_ARN, TF_STATE_BUCKET;
+# environment `production` (required reviewer); environment `evidence` (main branch only) with
+# secret EVIDENCE_KEY_JSON; committed `trust.json` (public keys only).
 # Optional: EVIDENCE_BUCKET (terraform output evidence_bucket), EVIDENCE_ANCHOR (`rekor`).
 name: contract-apply
 on:
@@ -33,19 +36,19 @@ concurrency:
   group: contract-apply
   cancel-in-progress: false
 
-permissions:
-  id-token: write
-  contents: read
-  actions: read
+permissions: {}
 
 jobs:
   apply:
     runs-on: ubuntu-latest
     environment: production
+    permissions:
+      id-token: write # the broker role
+      contents: read
+      actions: read # the plan run and its artifact
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
       TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
-      EVIDENCE_BUCKET: ${{ vars.EVIDENCE_BUCKET }}
       SIGNED: ${{ inputs.signed_contract }}
     steps:
       - uses: actions/checkout@v6
@@ -105,29 +108,16 @@ jobs:
         env:
           PLAN_RUN_ID: ${{ inputs.plan_run_id }}
 
-      - name: Evidence key
-        env:
-          EVIDENCE_KEY_JSON: ${{ secrets.EVIDENCE_KEY_JSON }}
-        run: |
-          test -n "$EVIDENCE_KEY_JSON" || { echo "secret EVIDENCE_KEY_JSON is not set in the production environment"; exit 1; }
-          umask 077 && printf '%s' "$EVIDENCE_KEY_JSON" > evidence.key.json
-
       - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.BROKER_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      - name: Evidence chain head (where this run's evidence continues the archive)
-        if: env.EVIDENCE_BUCKET != ''
-        run: node dist/cli.js evidence-head --bucket "$EVIDENCE_BUCKET" --out evidence.head.json
-
       - name: Issue contract-scoped credentials
         id: issue
         run: |
-          head=(); [ -f evidence.head.json ] && head=(--evidence-head evidence.head.json)
           node dist/cli.js issue --in "$SIGNED" --trust trust.json \
-            --state-object "arn:aws:s3:::$TF_STATE_BUCKET/app/*" \
-            --evidence-log evidence.jsonl --evidence-key evidence.key.json "${head[@]}" --format github
+            --state-object "arn:aws:s3:::$TF_STATE_BUCKET/app/*" --record issuance.json --format github
 
       - name: Terraform apply (runs with the scoped session, not the broker)
         working-directory: infra/app
@@ -136,27 +126,93 @@ jobs:
           terraform init -input=false -backend-config="bucket=$TF_STATE_BUCKET" -backend-config="region=$AWS_REGION"
           terraform apply -input=false ../../tfplan
 
-      # From here on, run even if the apply failed: a failed apply can still have changed things.
-      - uses: aws-actions/configure-aws-credentials@v6 # back to the broker: scoped creds cannot read CloudTrail
-        if: always() && steps.issue.outcome == 'success'
+      # The issuance record (no secrets) is all the audit job takes from this job.
+      - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('issuance.json') != ''
         with:
-          role-to-assume: ${{ vars.BROKER_ROLE_ARN }}
+          name: issuance
+          path: issuance.json
+          retention-days: 7
+
+  audit:
+    needs: apply
+    if: always()
+    runs-on: ubuntu-latest
+    environment: evidence
+    permissions:
+      id-token: write # the auditor role, and the Rekor anchor
+      contents: read
+      actions: read
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      EVIDENCE_BUCKET: ${{ vars.EVIDENCE_BUCKET }}
+      SIGNED: ${{ inputs.signed_contract }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 24, cache: npm }
+      - run: npm ci && npm run build
+
+      - uses: actions/download-artifact@v7
+        continue-on-error: true # absent when the apply was not approved or stopped before issuing
+        with:
+          name: issuance
+          path: issuance
+
+      - name: Issuance record
+        run: |
+          if [ ! -f issuance/issuance.json ]; then
+            echo "The apply job issued no credentials (not approved, or stopped before issuing): nothing to audit."
+            exit 0
+          fi
+          [[ "$SIGNED" =~ ^contracts/[0-9a-f-]+\.signed\.json$ ]] && git ls-files --error-unmatch -- "$SIGNED" > /dev/null \
+            || { echo "::error::signed_contract must be a committed contracts/<id>.signed.json"; exit 1; }
+          node dist/cli.js verify --in "$SIGNED" --trust trust.json || true # informational: the window may have closed
+          type=$(jq -r .type issuance/issuance.json)
+          case "$type" in credentials-issued|issuance-refused) ;; *) echo "::error::unexpected issuance record type $type"; exit 1 ;; esac
+          [ "$(jq -r .contractHash issuance/issuance.json)" = "$(jq -r .contractHash "$SIGNED")" ] \
+            || { echo "::error::the issuance record is for another contract"; exit 1; }
+          echo "RECORD_TYPE=$type" >> "$GITHUB_ENV"
+
+      - uses: aws-actions/configure-aws-credentials@v6
+        if: env.RECORD_TYPE != ''
+        with:
+          role-to-assume: ${{ vars.AUDITOR_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      - name: Wait for CloudTrail delivery
-        if: always() && steps.issue.outcome == 'success'
+      - name: Evidence key and chain head
+        if: env.RECORD_TYPE != ''
+        env:
+          EVIDENCE_KEY_JSON: ${{ secrets.EVIDENCE_KEY_JSON }}
         run: |
-          # Poll until every approved effect has shown up (usually 2-15 min), at most 20 min.
-          for i in $(seq 1 20); do
-            sleep 60
+          test -n "$EVIDENCE_KEY_JSON" || { echo "::error::secret EVIDENCE_KEY_JSON is not set in the evidence environment"; exit 1; }
+          umask 077 && printf '%s' "$EVIDENCE_KEY_JSON" > evidence.key.json
+          if [ -n "$EVIDENCE_BUCKET" ]; then node dist/cli.js evidence-head --bucket "$EVIDENCE_BUCKET" --out evidence.head.json; fi
+          head=(); [ -f evidence.head.json ] && head=(--evidence-head evidence.head.json)
+          # Signed here, by the auditor: the apply job's account of what it issued.
+          node dist/cli.js evidence-append --evidence-log evidence.jsonl --evidence-key evidence.key.json "${head[@]}" \
+            --type "$RECORD_TYPE" --subject "$(jq -r .contractHash "$SIGNED")" --data-file issuance/issuance.json
+
+      - name: Wait until the credentials have expired and CloudTrail has caught up
+        if: env.RECORD_TYPE == 'credentials-issued'
+        run: |
+          # Reconciling while the session still works, or as soon as the approved effects show up,
+          # would miss calls made or delivered later. Wait for expiry + 5 minutes, and until every
+          # approved effect is visible, but at most 20 minutes beyond that.
+          exp=$(date -d "$(jq -r .expiration issuance/issuance.json)" +%s)
+          ready=$((exp + 300)); cap=$((ready + 1200))
+          while :; do
             node dist/cli.js reconcile --in "$SIGNED" --trust trust.json --live --out probe.json > /dev/null || true
             left=$(jq '.unusedEffects | length' probe.json 2>/dev/null || echo "?")
-            echo "minute $i: $left approved effect(s) not seen in CloudTrail yet"
-            [ "$left" = "0" ] && break
+            now=$(date +%s)
+            echo "$(date -u +%H:%M:%S): $left approved effect(s) not seen yet; credentials expired + 5 min in $(( ready > now ? ready - now : 0 ))s"
+            if [ "$now" -ge "$ready" ] && [ "$left" = "0" ]; then break; fi
+            if [ "$now" -ge "$cap" ]; then echo "stopped waiting; reconciling with what CloudTrail has"; break; fi
+            sleep 60
           done
 
       - name: Reconcile CloudTrail against the contract
-        if: always() && steps.issue.outcome == 'success'
+        if: env.RECORD_TYPE == 'credentials-issued'
         run: |
           node dist/cli.js reconcile --in "$SIGNED" --trust trust.json --live \
             --evidence-log evidence.jsonl --evidence-key evidence.key.json --out reconcile-report.json
@@ -167,7 +223,6 @@ jobs:
           head=(); [ -f evidence.head.json ] && head=(--evidence-head evidence.head.json)
           node dist/cli.js evidence-verify --log evidence.jsonl --key evidence.key.json "${head[@]}"
 
-      # Runs with the broker's credentials (the first configure step, or the second after an issue).
       - name: Archive evidence (append-only, Object Lock)
         id: archive
         if: always() && env.EVIDENCE_BUCKET != '' && hashFiles('evidence.jsonl') != ''
@@ -197,7 +252,7 @@ jobs:
           echo "Anchored in Rekor: log index $(jq -r '.verificationMaterial.tlogEntries[0].logIndex' evidence-head.sigstore.json)" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && hashFiles('evidence.jsonl') != ''
         with:
           name: evidence
           path: |

@@ -39,6 +39,12 @@ variable "github_environment" {
   default     = "production"
 }
 
+variable "github_audit_environment" {
+  description = "GitHub environment the audit job runs in (holds the evidence key; limit it to the main branch). The auditor role can read CloudTrail and append evidence, nothing else."
+  type        = string
+  default     = "evidence"
+}
+
 variable "create_github_oidc_provider" {
   description = "Set false if the account already has the GitHub OIDC provider."
   type        = bool
@@ -165,12 +171,52 @@ resource "aws_iam_role" "broker" {
   assume_role_policy = data.aws_iam_policy_document.broker_trust.json
 }
 
+# The broker only turns approved contracts into scoped sessions. Reading CloudTrail and writing
+# evidence belong to the auditor, in a separate job, so code that runs during `terraform apply`
+# (which can reach the broker's OIDC token) can neither skip the audit nor forge evidence.
 data "aws_iam_policy_document" "broker_permissions" {
   statement {
     sid       = "AssumeTargetOnly"
     actions   = ["sts:AssumeRole"]
     resources = [aws_iam_role.target.arn]
   }
+}
+
+resource "aws_iam_role_policy" "broker" {
+  name   = "broker"
+  role   = aws_iam_role.broker.id
+  policy = data.aws_iam_policy_document.broker_permissions.json
+}
+
+# ---------------------------------------------------------------- auditor (GitHub OIDC, audit job)
+
+data "aws_iam_policy_document" "auditor_trust" {
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+    principals {
+      type        = "Federated"
+      identifiers = [local.oidc_provider_arn]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = ["${local.oidc_subject}:environment:${var.github_audit_environment}"]
+    }
+  }
+}
+
+resource "aws_iam_role" "auditor" {
+  name                 = "zylorx-auditor"
+  assume_role_policy   = data.aws_iam_policy_document.auditor_trust.json
+  max_session_duration = 3600
+}
+
+data "aws_iam_policy_document" "auditor_permissions" {
   statement {
     sid       = "ReconcileFromCloudTrail"
     actions   = ["cloudtrail:LookupEvents"]
@@ -206,10 +252,10 @@ data "aws_iam_policy_document" "broker_permissions" {
   }
 }
 
-resource "aws_iam_role_policy" "broker" {
-  name   = "broker"
-  role   = aws_iam_role.broker.id
-  policy = data.aws_iam_policy_document.broker_permissions.json
+resource "aws_iam_role_policy" "auditor" {
+  name   = "auditor"
+  role   = aws_iam_role.auditor.id
+  policy = data.aws_iam_policy_document.auditor_permissions.json
 }
 
 # ---------------------------------------------------------------- target role
@@ -271,6 +317,20 @@ data "aws_iam_policy_document" "target_ceiling" {
       variable = "ec2:CreateAction"
       values   = ["CreateSecurityGroup"]
     }
+  }
+  # A session can never change Zylor-X's own roles or the GitHub OIDC provider, whatever its
+  # effects say, so even a session issued without a session policy cannot widen its own role.
+  statement {
+    sid     = "NoSelfChanges"
+    effect  = "Deny"
+    actions = ["iam:*"]
+    resources = [
+      "arn:aws:iam::${local.account_id}:role/ec-target",
+      "arn:aws:iam::${local.account_id}:role/zylorx-broker",
+      "arn:aws:iam::${local.account_id}:role/zylorx-plan",
+      "arn:aws:iam::${local.account_id}:role/zylorx-auditor",
+      "arn:aws:iam::${local.account_id}:oidc-provider/*",
+    ]
   }
   # A contract can never touch the evidence archive, whatever its effects say.
   dynamic "statement" {
@@ -544,6 +604,11 @@ output "broker_role_arn" {
 
 output "target_role_arn" {
   value = aws_iam_role.target.arn
+}
+
+output "auditor_role_arn" {
+  description = "Set as the repo variable AUDITOR_ROLE_ARN (used by contract-apply's audit job)."
+  value       = aws_iam_role.auditor.arn
 }
 
 output "plan_role_arn" {
