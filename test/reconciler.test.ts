@@ -278,3 +278,39 @@ test("Terraform's two default-egress removals (real CloudTrail shapes, 2026-12-1
   );
   assert.equal(reconcile(signed, [create, v4, v6, extra]).counts.unattested, 1);
 });
+
+test("public access block: approving 'block on' does not cover 'block off' or removing it (real CloudTrail shapes)", async () => {
+  const { contractFromPlan } = await import("../src/terraform.js");
+  const k = keys();
+  const bucket = "zylorx-demo-667961682170-ap-south-1";
+  const plan = (actions: string[], before: unknown, after: unknown) => ({
+    resource_changes: [{ address: "aws_s3_bucket_public_access_block.demo", type: "aws_s3_bucket_public_access_block", change: { actions, before, after, after_unknown: {} } }],
+  });
+  const on = { bucket, block_public_acls: true, block_public_policy: true, ignore_public_acls: true, restrict_public_buckets: true };
+  const make = (p: ReturnType<typeof plan>) =>
+    contractFromPlan(p as never, { accountId: ACCOUNT, region: REGION, roleArn: `arn:aws:iam::${ACCOUNT}:role/ec-target`, requester: { id: "ci", kind: "pipeline" }, intent: "t", planSha256: "0".repeat(64) }).contract;
+  const create = make(plan(["create"], null, on));
+  const teardown = make(plan(["delete"], on, null));
+  assert.ok(create.effects[0]!.documentSha256);
+  assert.notEqual(create.effects[0]!.documentSha256, teardown.effects[0]!.documentSha256);
+
+  // event shapes copied from CloudTrail (2026-12-12, ap-south-1)
+  const put = (settings: Record<string, boolean>) => ({
+    eventSource: "s3.amazonaws.com",
+    eventName: "PutBucketPublicAccessBlock",
+    requestParameters: { publicAccessBlock: "", bucketName: bucket, PublicAccessBlockConfiguration: { xmlns: "http://s3.amazonaws.com/doc/2006-03-01/", ...settings } },
+  });
+  const del = { eventSource: "s3.amazonaws.com", eventName: "DeleteBucketPublicAccessBlock", requestParameters: { publicAccessBlock: "", bucketName: bucket } };
+  const allOn = { RestrictPublicBuckets: true, BlockPublicPolicy: true, BlockPublicAcls: true, IgnorePublicAcls: true };
+
+  const signedCreate = approved(create.effects, k);
+  const s1 = sessionNameFor(signedCreate.contractHash);
+  assert.equal(reconcile(signedCreate, [ev(put(allOn), s1)]).verdict, "clean");
+  assert.equal(reconcile(signedCreate, [ev(put({ ...allOn, BlockPublicPolicy: false }), s1)]).verdict, "violations");
+  assert.equal(reconcile(signedCreate, [ev(del, s1)]).verdict, "violations");
+
+  const signedTeardown = approved(teardown.effects, k);
+  const s2 = sessionNameFor(signedTeardown.contractHash);
+  assert.equal(reconcile(signedTeardown, [ev(del, s2)]).verdict, "clean");
+  assert.equal(reconcile(signedTeardown, [ev(put({ ...allOn, BlockPublicAcls: false }), s2)]).verdict, "violations");
+});

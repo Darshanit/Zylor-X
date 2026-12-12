@@ -99,6 +99,7 @@ reconcile, or read CloudTrail; anything it does with the broker is reported as `
 1. **Actions → contract-plan → Run workflow** (or `gh workflow run contract-plan.yml -f intent="..."`).
    The run summary shows the draft contract and the run id. Expect eight effects:
    - `s3:CreateBucket` and `s3:PutBucketPublicAccessBlock` on `arn:aws:s3:::zylorx-demo-667961682170-ap-south-1`
+     (the block's four settings are pinned with a `documentSha256`)
    - `iam:CreateRole` and `iam:PutRolePolicy` on `arn:aws:iam::667961682170:role/zylorx-demo-ap-south-1`,
      each with a `documentSha256`
    - `ec2:CreateSecurityGroup`, two `ec2:RevokeSecurityGroupEgress` (Terraform removes AWS's default
@@ -142,7 +143,7 @@ Deleting is a change too, so it can go through the same loop:
 
 1. Start the plan with **destroy** ticked and a teardown intent (the plan refuses an intent that says "create"):
    `gh workflow run contract-plan.yml -R Darshanit/Zylor-X -f intent="remove the zylorx demo resources" -f destroy=true`.
-   Expect six effects: `s3:PutBucketPublicAccessBlock` (AWS uses this permission to remove the block) and
+   Expect six effects: `s3:PutBucketPublicAccessBlock` (AWS uses this permission to remove the block; pinned to "removed" with a `documentSha256`) and
    `s3:DeleteBucket` (critical) on the bucket, `iam:DeleteRolePolicy` and `iam:DeleteRole` on the role,
    `ec2:RevokeSecurityGroupIngress` and `ec2:DeleteSecurityGroup` on the group's exact ARN.
 2. Review, sign and merge exactly as in section 4, then run **contract-apply** with the new contract and run id.

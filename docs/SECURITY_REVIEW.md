@@ -86,7 +86,7 @@ do not break anything above but would make it sturdier are welcome as normal iss
 | 3 | high | Code running during `terraform apply` shares the job with the broker's OIDC token and the evidence key; the target role's ceiling allows IAM attach/put on `*` | **Mitigated**: `apply` and `audit` are separate jobs; audit has its own role, environment and the evidence key, and runs on a fresh runner; broker can only assume the target role; target role cannot change Zylor-X's roles. Residual: code in the apply job can still use the broker within the ceiling; detected as `orphaned` |
 | 4 | high | Another `ec-*` session of the target role was never reported, so a broker bypass with an `ec-` name was invisible | **Fixed**: any other session (and any other AssumeRole of the target role) in the window is `orphaned` |
 | 5 | high | `iam:AttachRolePolicy` accepted any managed policy | **Fixed**: `policyArns` required, enforced with `iam:PolicyARN`, checked by reconcile |
-| 6 | medium | Public access block settings not hashed; Delete matched a Put effect | Open (needs real CloudTrail samples) |
+| 6 | medium | Public access block settings not hashed; Delete matched a Put effect | **Fixed**: settings (or "removed") pinned with `documentSha256`, built from real CloudTrail event shapes |
 | 7 | medium | Rule hash dropped source groups given by name / account | **Fixed** |
 | 8 | medium | Reconcile runs once, while credentials still work, and stops waiting early | **Fixed**: audit waits until the credentials expired + 5 min and every approved effect is visible (max 20 min more) |
 | 9 | medium | No region condition; only the contract region and us-east-1 are read | **Fixed**: session policy denies other regions |
