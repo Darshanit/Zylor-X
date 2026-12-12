@@ -1,6 +1,8 @@
 /** Thin adapters over the AWS SDK. Everything else in the library is SDK-free. */
 import { CloudTrailClient, LookupEventsCommand } from "@aws-sdk/client-cloudtrail";
+import { GetObjectCommand, ListObjectsV2Command, NoSuchKey, PutObjectCommand, S3Client, S3ServiceException } from "@aws-sdk/client-s3";
 import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
+import { ObjectExistsError, type ArchiveStore } from "./archive.js";
 import type { StsLike } from "./broker.js";
 import type { CloudTrailRecord } from "./types.js";
 
@@ -49,4 +51,47 @@ export async function fetchCloudTrailEvents(opts: LiveFetchOptions): Promise<Clo
     if (next) await new Promise((r) => setTimeout(r, 600));
   } while (next);
   return out;
+}
+
+/**
+ * Evidence archive in an S3 bucket. New objects are written with If-None-Match: * (create only)
+ * and a SHA-256 checksum, which Object Lock buckets require on every PutObject.
+ */
+export function createS3Archive(bucket: string, region?: string, opts: { root?: string; client?: S3Client } = {}): ArchiveStore {
+  const client = opts.client ?? new S3Client(region ? { region } : {});
+  /** Optional key prefix the whole archive lives under (the live test uses one; the workflow does not). */
+  const root = opts.root ?? "";
+  return {
+    async list(prefix) {
+      const keys: string[] = [];
+      let token: string | undefined;
+      do {
+        const res = await client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: root + prefix, ContinuationToken: token }));
+        for (const o of res.Contents ?? []) if (o.Key) keys.push(o.Key.slice(root.length));
+        token = res.IsTruncated ? res.NextContinuationToken : undefined;
+      } while (token);
+      return keys.sort();
+    },
+    async get(key) {
+      try {
+        const res = await client.send(new GetObjectCommand({ Bucket: bucket, Key: root + key }));
+        return await res.Body?.transformToString("utf8");
+      } catch (err) {
+        if (err instanceof NoSuchKey) return undefined;
+        throw err;
+      }
+    },
+    async putNew(key, body, contentType) {
+      try {
+        await client.send(
+          new PutObjectCommand({ Bucket: bucket, Key: root + key, Body: body, ContentType: contentType, IfNoneMatch: "*", ChecksumAlgorithm: "SHA256" }),
+        );
+      } catch (err) {
+        // 412: the key exists. 409: a concurrent conditional write to the same key won the race.
+        const status = err instanceof S3ServiceException ? err.$metadata.httpStatusCode : undefined;
+        if (status === 412 || status === 409) throw new ObjectExistsError(key);
+        throw err;
+      }
+    },
+  };
 }
