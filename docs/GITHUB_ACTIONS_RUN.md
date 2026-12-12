@@ -40,8 +40,12 @@ aws cloudtrail lookup-events --region ap-south-1 \
   --max-results 1 --query 'Events[].CloudTrailEvent' --output text | jq -r .userIdentity.userName
 ```
 
-This creates 11 resources: the GitHub OIDC provider, the `zylorx-plan`, `zylorx-broker` and `ec-target`
-roles with their policies, and the Terraform state bucket (versioned, private, TLS-only).
+This creates 16 resources: the GitHub OIDC provider, the `zylorx-plan`, `zylorx-broker` and `ec-target`
+roles with their policies, the Terraform state bucket (versioned, private, TLS-only), and the long-term
+evidence store: the `zylorx-evidence-<account>-<region>` bucket (S3 Object Lock, create-only, TLS-only)
+and a multi-region CloudTrail trail delivering into it (see "Long-term evidence" below). Pass
+`-var create_trail=false` if the account already has a trail, or `-var create_evidence_archive=false`
+to skip both.
 `local_operator_arns` is not needed here: GitHub, not your laptop, acts as the broker.
 
 ## 2. Keys (laptop, once)
@@ -70,6 +74,8 @@ node dist/cli.js trust-init --add approver=$HOME/zylorx-keys/approver.key.json -
 | `BROKER_ROLE_ARN` | `terraform output broker_role_arn` |
 | `TARGET_ROLE_ARN` | `terraform output target_role_arn` |
 | `TF_STATE_BUCKET` | `terraform output state_bucket` |
+| `EVIDENCE_BUCKET` | `terraform output evidence_bucket` (optional: without it, evidence lives only in the run artifact) |
+| `EVIDENCE_ANCHOR` | `rekor` (optional: also record each new chain head in Sigstore's public Rekor log) |
 
 **Settings → Environments → New environment → `production`:**
 - Required reviewers: yourself. Leave "Prevent self-review" off, since you are the only reviewer.
@@ -107,7 +113,8 @@ node dist/cli.js trust-init --add approver=$HOME/zylorx-keys/approver.key.json -
    and `plan_run_id` = the plan run id. Approve the deployment when GitHub asks.
 4. The job applies with the scoped session (the log prints an `assumed-role/ec-target/ec-...` ARN),
    then polls CloudTrail for up to 20 minutes. Expected result: `CLEAN: 8 matched, 0 unattested,
-   0 attempted-denied, 0 orphaned`. IAM events are read from us-east-1, where CloudTrail records them. The `evidence` artifact holds `evidence.jsonl` and `reconcile-report.json`.
+   0 attempted-denied, 0 orphaned`. IAM events are read from us-east-1, where CloudTrail records them. The `evidence` artifact holds `evidence.jsonl` and `reconcile-report.json`. With
+   `EVIDENCE_BUCKET` set, the run summary also shows the new chain head and the archived segment.
 
 ## 5. Tear down infra/app through a contract
 
@@ -120,6 +127,63 @@ Deleting is a change too, so it can go through the same loop:
    `ec2:RevokeSecurityGroupIngress` and `ec2:DeleteSecurityGroup` on the group's exact ARN.
 2. Review, sign and merge exactly as in section 4, then run **contract-apply** with the new contract and run id.
 3. Expected result: `CLEAN: 6 matched`.
+
+## Long-term evidence
+
+The run artifact expires (90 days at most), and before this each run started its own chain. With
+`EVIDENCE_BUCKET` set, every contract-apply run instead extends **one chain** kept in the evidence bucket:
+
+```
+s3://zylorx-evidence-667961682170-ap-south-1/
+  chain/000000000000.jsonl          run 1's entries (seq 0..1)
+  chain/000000000002.jsonl          run 2's entries, the first one committing to run 1's last hash
+  anchors/000000000003.txt          optional: the statement "chain head at seq 3 is <hash>"
+  anchors/000000000003.sigstore.json  ... signed by the workflow's GitHub identity, logged in Rekor
+  AWSLogs/667961682170/CloudTrail/...  raw CloudTrail logs and their signed digest files
+```
+
+How each layer protects it:
+
+| Threat | Protection |
+|---|---|
+| Edit or reorder an entry | Hash chain + Ed25519 signature on every entry |
+| Overwrite a segment | Bucket policy refuses any `chain/` or `anchors/` write without `If-None-Match` (create-only); Object Lock keeps the original version anyway |
+| Delete a segment | Object Lock retention. GOVERNANCE (default, for experiments): only principals with `s3:BypassGovernanceRetention` (admins) can. COMPLIANCE: nobody, root included, until retention ends |
+| Two runs fork the chain | Workflow `concurrency`, and the archive refuses a segment that does not start at the current head |
+| A change itself tampers with evidence | `ec-target` has an explicit Deny on the evidence bucket and on CloudTrail, whatever a contract says |
+| Drop the newest segments (truncation) | The Rekor anchor: a public, append-only record outside AWS of the head at a given seq |
+| Raw events gone after 90 days | The trail keeps CloudTrail logs in the same bucket, with log file validation |
+
+The broker role may only list, read and create objects under `chain/` and `anchors/`; it cannot delete,
+overwrite or change retention. Retention defaults to **1 day in GOVERNANCE mode** so the experiment
+account can be torn down; for real evidence use
+`-var evidence_retention_mode=COMPLIANCE -var evidence_retention_days=2555 -var evidence_force_destroy=false`
+(7 years; this cannot be undone or shortened, and the bucket cannot be deleted until it ends).
+
+**Check it from the laptop** (as `darshan-admin`):
+
+```bash
+export AWS_PROFILE=zylorx
+B=zylorx-evidence-667961682170-ap-south-1
+# The whole chain from genesis. Use the key whose keyId matches the EVIDENCE_KEY_JSON secret,
+# or add evidence public keys to trust.json (role "evidence") and pass --trust trust.json instead.
+node dist/cli.js evidence-verify --bucket "$B" --region ap-south-1 --key ~/zylorx-keys/evidence.key.json
+# Against an anchored head: fails if anything after it was dropped.
+node dist/cli.js evidence-verify --bucket "$B" --region ap-south-1 --key ~/zylorx-keys/evidence.key.json --head <hash>
+# The anchor itself (needs cosign): proves contract-apply on main published that head at that time.
+aws s3 cp "s3://$B/anchors/<seq 12 digits>.txt" head.txt
+aws s3 cp "s3://$B/anchors/<seq 12 digits>.sigstore.json" head.sigstore.json
+cosign verify-blob head.txt --bundle head.sigstore.json \
+  --certificate-identity "https://github.com/Darshanit/Zylor-X/.github/workflows/contract-apply.yml@refs/heads/main" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+# CloudTrail's own integrity check of the raw logs.
+aws cloudtrail validate-logs --region ap-south-1 \
+  --trail-arn arn:aws:cloudtrail:ap-south-1:667961682170:trail/zylorx --start-time 2026-12-12T00:00:00Z
+```
+
+Rekor entries are public and permanent. The statement contains only the repo, bucket name, sequence
+number and head hash, never evidence content, but leave `EVIDENCE_ANCHOR` unset if even that should
+stay private.
 
 ## New resources
 
@@ -169,6 +233,17 @@ terraform destroy -var region=ap-south-1 -var github_repo=Darshanit/Zylor-X \
 ```
 
 These deletes run as `darshan-admin`, not through `ec-target`, so they never show up as findings.
+The evidence bucket is emptied too: with the default GOVERNANCE retention, `force_destroy` deletes locked
+objects using `darshan-admin`'s bypass permission. With COMPLIANCE retention, the destroy fails until
+retention ends; that is the point of it. If a destroy stops at the evidence bucket, empty it by hand:
+
+```bash
+B=zylorx-evidence-667961682170-ap-south-1
+aws s3api delete-objects --bucket "$B" --bypass-governance-retention --delete "$(aws s3api list-object-versions \
+  --bucket "$B" --output json --query '{Objects: Versions[].{Key:Key,VersionId:VersionId}}')"
+```
+
+(Run it again if more than 1,000 versions exist, then re-run `terraform destroy`.)
 
 ## Why scoped sessions can read
 

@@ -9,8 +9,13 @@
 #      contract, gets scoped credentials, applies the SAME plan, waits for CloudTrail, reconciles and
 #      fails the job on any finding.
 #
+#   4. If the repo variable EVIDENCE_BUCKET is set, the run's evidence continues the archived chain and
+#      is archived to that Object Lock bucket. If EVIDENCE_ANCHOR is `rekor`, the new chain head is also
+#      signed with the workflow's GitHub identity and recorded in Sigstore's public Rekor log.
+#
 # Required: repo variables AWS_REGION, BROKER_ROLE_ARN, TF_STATE_BUCKET; a protected environment named
 # `production` with secret EVIDENCE_KEY_JSON; committed `trust.json` (public keys only).
+# Optional: EVIDENCE_BUCKET (terraform output evidence_bucket), EVIDENCE_ANCHOR (`rekor`).
 name: contract-apply
 on:
   workflow_dispatch:
@@ -21,6 +26,12 @@ on:
       plan_run_id:
         description: Run id of the contract-plan run that produced the tfplan artifact
         required: true
+
+# One apply at a time, so runs extend the evidence chain one after another. (The archive also
+# refuses a second segment from the same head, so a fork is impossible either way.)
+concurrency:
+  group: contract-apply
+  cancel-in-progress: false
 
 permissions:
   id-token: write
@@ -34,6 +45,7 @@ jobs:
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
       TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      EVIDENCE_BUCKET: ${{ vars.EVIDENCE_BUCKET }}
       SIGNED: ${{ inputs.signed_contract }}
     steps:
       - uses: actions/checkout@v6
@@ -69,12 +81,17 @@ jobs:
           role-to-assume: ${{ vars.BROKER_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
+      - name: Evidence chain head (where this run's evidence continues the archive)
+        if: env.EVIDENCE_BUCKET != ''
+        run: node dist/cli.js evidence-head --bucket "$EVIDENCE_BUCKET" --out evidence.head.json
+
       - name: Issue contract-scoped credentials
         id: issue
         run: |
+          head=(); [ -f evidence.head.json ] && head=(--evidence-head evidence.head.json)
           node dist/cli.js issue --in "$SIGNED" --trust trust.json \
             --state-object "arn:aws:s3:::$TF_STATE_BUCKET/app/*" \
-            --evidence-log evidence.jsonl --evidence-key evidence.key.json --format github
+            --evidence-log evidence.jsonl --evidence-key evidence.key.json "${head[@]}" --format github
 
       - name: Terraform apply (runs with the scoped session, not the broker)
         working-directory: infra/app
@@ -110,7 +127,38 @@ jobs:
 
       - name: Verify evidence chain
         if: always() && hashFiles('evidence.jsonl') != ''
-        run: node dist/cli.js evidence-verify --log evidence.jsonl --key evidence.key.json
+        run: |
+          head=(); [ -f evidence.head.json ] && head=(--evidence-head evidence.head.json)
+          node dist/cli.js evidence-verify --log evidence.jsonl --key evidence.key.json "${head[@]}"
+
+      # Runs with the broker's credentials (the first configure step, or the second after an issue).
+      - name: Archive evidence (append-only, Object Lock)
+        id: archive
+        if: always() && env.EVIDENCE_BUCKET != '' && hashFiles('evidence.jsonl') != ''
+        run: |
+          node dist/cli.js evidence-push --bucket "$EVIDENCE_BUCKET" --log evidence.jsonl --key evidence.key.json --out evidence.archive.json
+          node dist/cli.js evidence-verify --bucket "$EVIDENCE_BUCKET" --key evidence.key.json
+          seq=$(jq -r .lastSeq evidence.archive.json); hash=$(jq -r .head evidence.archive.json)
+          echo "seq=$seq" >> "$GITHUB_OUTPUT"; echo "head=$hash" >> "$GITHUB_OUTPUT"
+          echo "Evidence chain head: \`$hash\` (seq $seq) in s3://$EVIDENCE_BUCKET/$(jq -r .key evidence.archive.json)" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: sigstore/cosign-installer@v4
+        if: always() && steps.archive.outcome == 'success' && vars.EVIDENCE_ANCHOR == 'rekor'
+
+      - name: Anchor the chain head in the public Rekor log
+        if: always() && steps.archive.outcome == 'success' && vars.EVIDENCE_ANCHOR == 'rekor'
+        env:
+          SEQ: ${{ steps.archive.outputs.seq }}
+          HEAD: ${{ steps.archive.outputs.head }}
+        run: |
+          # The statement holds no evidence content, only the head hash; anyone can check it later
+          # with `cosign verify-blob` (see docs/GITHUB_ACTIONS_RUN.md).
+          printf 'zylorx evidence chain head\nrepo: %s\nbucket: %s\nseq: %s\nhead: %s\n' \
+            "$GITHUB_REPOSITORY" "$EVIDENCE_BUCKET" "$SEQ" "$HEAD" > evidence-head.txt
+          cosign sign-blob --yes --bundle evidence-head.sigstore.json evidence-head.txt
+          node dist/cli.js anchor-push --bucket "$EVIDENCE_BUCKET" --seq "$SEQ" \
+            --statement evidence-head.txt --bundle evidence-head.sigstore.json
+          echo "Anchored in Rekor: log index $(jq -r '.verificationMaterial.tlogEntries[0].logIndex' evidence-head.sigstore.json)" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
         if: always()
@@ -118,4 +166,8 @@ jobs:
           name: evidence
           path: |
             evidence.jsonl
+            evidence.head.json
+            evidence.archive.json
+            evidence-head.txt
+            evidence-head.sigstore.json
             reconcile-report.json

@@ -37,3 +37,6 @@ npx tsx experiments/live-aws/iam-negative.ts || failed+=("iam-negative.ts")
 echo
 echo "== security-group test: AWS blocks calls outside the change (sg-negative.ts)"
 npx tsx experiments/live-aws/sg-negative.ts || failed+=("sg-negative.ts")
+echo
+echo "== evidence archive test: S3 and IAM refuse forks, overwrites and deletes (archive-negative.ts)"
+npx tsx experiments/live-aws/archive-negative.ts || failed+=("archive-negative.ts")

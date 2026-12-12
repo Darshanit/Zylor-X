@@ -29,7 +29,8 @@ calling or whether a *plan* is compliant. This checks whether **what actually ha
 | Terraform plan generator | `src/terraform.ts` | `terraform show -json` → draft contract; reports what it cannot cover |
 | Reconciler | `src/reconciler.ts` | Classifies CloudTrail events against the contract |
 | Evidence log | `src/evidence.ts` | Signed, hash-chained JSONL; detects edit, delete, reorder, truncate |
-| CLI | `src/cli.ts` | `keygen trust-init plan sign verify issue reconcile evidence-verify` |
+| Evidence archive | `src/archive.ts` | One chain across runs, kept as create-only segments in an S3 Object Lock bucket |
+| CLI | `src/cli.ts` | `keygen trust-init plan sign verify issue reconcile evidence-verify evidence-head evidence-push anchor-push` |
 | AWS adapters | `src/aws.ts` | STS AssumeRole, CloudTrail LookupEvents |
 | Terraform for the AWS side | `infra/terraform` | Broker role (GitHub OIDC), target role, optional trail |
 | GitHub Actions | `.github/workflows` | CI, plan-and-draft, approved apply-and-reconcile |
@@ -108,6 +109,14 @@ without the tag, adds the approved rule to its own group, tries the same rule on
 `attempted-denied`, while the three approved calls match. If either is ever allowed, the test undoes it with
 your own credentials and fails. Same prerequisites and environment variables as `run.ts`.
 
+### Evidence archive test
+
+`archive-negative.ts` (part of `npm run live`) works under a throwaway `selftest/` prefix of the evidence
+bucket. It archives two segments, then checks that S3 refuses a fork from the same head (`If-None-Match`),
+a plain overwrite (bucket policy `CreateOnly`) and deleting a locked version (Object Lock), that the chain
+verifies, and that a contract which explicitly approves `s3:DeleteBucket` on the evidence bucket is still
+denied (`ec-target`'s `NoEvidenceAccess`). It removes its objects afterwards with the governance bypass.
+
 ### Results (2026-12-11, ap-south-1, Terraform AWS provider 6.75.0)
 
 **Laptop experiment (`run.ts`).** All four scenarios were classified as expected, with real STS, S3 and CloudTrail:
@@ -175,5 +184,6 @@ environment) and Terraform state in S3. Setup and a step-by-step run: [docs/GITH
 - **New security groups are pinned by tag.** A group created by the change has no id at plan time, so its effects name `security-group/*` with `newResourcesOnly: true`. When the contract has a `changeId` (the workflow always sets one), the session policy only lets the session create a group carrying the tag `zylorx-change=<changeId>` and only lets it change groups carrying that tag, so AWS blocks calls on any other group. Without a `changeId` this falls back to the after-the-fact check. Other resource types created by a change (S3 buckets, IAM roles) have names known at plan time and are pinned by exact ARN.
 - **Global services.** IAM events are recorded in us-east-1; `reconcile --live` reads the contract's region and us-east-1.
 - **Plan generator coverage.** Only the resource/operation pairs in `src/terraform.ts` are mapped. Anything else is listed as `unsupported`, and `plan` refuses to emit a contract unless `--allow-unsupported` is passed. Unknown ids at plan time (new instances, security groups) become type-wide wildcards and are reported as `broad`.
-- **Tamper evidence is not tamper proof.** Anchor the evidence head hash externally (a git tag, a ticket) to detect truncation of the tail.
+- **Tamper evidence, made durable.** The evidence chain is signed and hash-linked, and with `EVIDENCE_BUCKET` set, contract-apply archives it as create-only segments in an S3 Object Lock bucket, next to a CloudTrail trail (see [Long-term evidence](docs/GITHUB_ACTIONS_RUN.md#long-term-evidence)). GOVERNANCE retention (the experiment default) still lets an admin delete; only COMPLIANCE mode stops that. Truncation of the newest segments is caught only against an external anchor: the optional Sigstore Rekor record of each head, or a head hash you keep elsewhere.
+- **Archive reconciliation still uses LookupEvents.** The trail keeps raw events past 90 days, but `reconcile --live` still reads LookupEvents; reconciling an old change from the trail's S3 logs is not built yet.
 - **Not independently audited.** The flow has been exercised against one real account (results above), but no one outside the project has reviewed the broker, reconciler, trust policies or workflows for ways around them.

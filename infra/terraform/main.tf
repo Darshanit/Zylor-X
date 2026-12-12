@@ -57,10 +57,38 @@ variable "local_operator_arns" {
   default     = []
 }
 
-variable "create_trail" {
-  description = "Create a multi-region CloudTrail with an S3 bucket for long-term evidence. LookupEvents works without it (90 days, management events)."
+variable "create_evidence_archive" {
+  description = "Create the evidence bucket (S3 Object Lock) where contract-apply archives the evidence chain, and let the broker write to it."
   type        = bool
-  default     = false
+  default     = true
+}
+
+variable "evidence_retention_mode" {
+  description = "Object Lock mode for archived evidence. GOVERNANCE: principals with s3:BypassGovernanceRetention (admins) can still delete, so experiments can be torn down. COMPLIANCE: nobody, root included, can delete or shorten retention until it expires. Use COMPLIANCE for real evidence."
+  type        = string
+  default     = "GOVERNANCE"
+  validation {
+    condition     = contains(["GOVERNANCE", "COMPLIANCE"], var.evidence_retention_mode)
+    error_message = "evidence_retention_mode must be GOVERNANCE or COMPLIANCE."
+  }
+}
+
+variable "evidence_retention_days" {
+  description = "Default Object Lock retention for every object in the evidence bucket (chain segments, anchors, CloudTrail logs). 1 day suits experiments; real audit evidence usually needs years (e.g. 2555 = 7 years)."
+  type        = number
+  default     = 1
+}
+
+variable "evidence_force_destroy" {
+  description = "Let `terraform destroy` empty the evidence bucket (bypassing GOVERNANCE retention, which needs an admin). Ignored by COMPLIANCE-locked objects. Set false for anything you care about."
+  type        = bool
+  default     = true
+}
+
+variable "create_trail" {
+  description = "Create a multi-region CloudTrail trail (management events, log file validation) delivering into the evidence bucket, so raw events outlive LookupEvents' 90 days. Needs create_evidence_archive."
+  type        = bool
+  default     = true
 }
 
 locals {
@@ -92,6 +120,11 @@ locals {
   state_bucket      = "zylorx-tfstate-${local.account_id}-${var.region}"
   state_bucket_arn  = "arn:aws:s3:::${local.state_bucket}"
   state_objects_arn = "${local.state_bucket_arn}/app/*" # infra/app keeps its state and lock file under app/
+
+  evidence_bucket     = "zylorx-evidence-${local.account_id}-${var.region}"
+  evidence_bucket_arn = "arn:aws:s3:::${local.evidence_bucket}"
+  trail_name          = "zylorx"
+  trail_arn           = "arn:aws:cloudtrail:${var.region}:${local.account_id}:trail/${local.trail_name}"
 }
 
 # ---------------------------------------------------------------- broker (GitHub OIDC)
@@ -142,6 +175,29 @@ data "aws_iam_policy_document" "broker_permissions" {
     sid       = "ReconcileFromCloudTrail"
     actions   = ["cloudtrail:LookupEvents"]
     resources = ["*"]
+  }
+  # Evidence archive: find the chain head, read segments, add new segments and anchors.
+  # No delete, overwrite (the bucket policy demands If-None-Match) or retention changes.
+  dynamic "statement" {
+    for_each = var.create_evidence_archive ? [1] : []
+    content {
+      sid       = "EvidenceList"
+      actions   = ["s3:ListBucket"]
+      resources = [local.evidence_bucket_arn]
+      condition {
+        test     = "StringLike"
+        variable = "s3:prefix"
+        values   = ["chain/*", "anchors/*"]
+      }
+    }
+  }
+  dynamic "statement" {
+    for_each = var.create_evidence_archive ? [1] : []
+    content {
+      sid       = "EvidenceReadAppend"
+      actions   = ["s3:GetObject", "s3:PutObject"]
+      resources = ["${local.evidence_bucket_arn}/chain/*", "${local.evidence_bucket_arn}/anchors/*"]
+    }
   }
 }
 
@@ -209,6 +265,25 @@ data "aws_iam_policy_document" "target_ceiling" {
       test     = "StringEquals"
       variable = "ec2:CreateAction"
       values   = ["CreateSecurityGroup"]
+    }
+  }
+  # A contract can never touch the evidence archive, whatever its effects say.
+  dynamic "statement" {
+    for_each = var.create_evidence_archive ? [1] : []
+    content {
+      sid       = "NoEvidenceAccess"
+      effect    = "Deny"
+      actions   = ["s3:*"]
+      resources = [local.evidence_bucket_arn, "${local.evidence_bucket_arn}/*"]
+    }
+  }
+  dynamic "statement" {
+    for_each = var.create_evidence_archive && var.create_trail ? [1] : []
+    content {
+      sid       = "NoTrailChanges"
+      effect    = "Deny"
+      actions   = ["cloudtrail:*"]
+      resources = ["*"]
     }
   }
   # RunInstances also needs these supporting actions; the broker adds the matching resources to the session policy.
@@ -332,64 +407,130 @@ resource "aws_s3_bucket_policy" "state" {
   depends_on = [aws_s3_bucket_public_access_block.state]
 }
 
-# ---------------------------------------------------------------- optional long-term trail
+# ---------------------------------------------------------------- long-term evidence (Object Lock)
 
-resource "aws_s3_bucket" "trail" {
-  count         = var.create_trail ? 1 : 0
-  bucket        = "zylorx-trail-${local.account_id}-${var.region}"
-  force_destroy = false
+resource "aws_s3_bucket" "evidence" {
+  count               = var.create_evidence_archive ? 1 : 0
+  bucket              = local.evidence_bucket
+  object_lock_enabled = true # also turns on versioning; cannot be turned off later
+  force_destroy       = var.evidence_force_destroy
 }
 
-resource "aws_s3_bucket_public_access_block" "trail" {
-  count                   = var.create_trail ? 1 : 0
-  bucket                  = aws_s3_bucket.trail[0].id
+resource "aws_s3_bucket_object_lock_configuration" "evidence" {
+  count  = var.create_evidence_archive ? 1 : 0
+  bucket = aws_s3_bucket.evidence[0].id
+  rule {
+    default_retention {
+      mode = var.evidence_retention_mode
+      days = var.evidence_retention_days
+    }
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "evidence" {
+  count                   = var.create_evidence_archive ? 1 : 0
+  bucket                  = aws_s3_bucket.evidence[0].id
   block_public_acls       = true
   block_public_policy     = true
   ignore_public_acls      = true
   restrict_public_buckets = true
 }
 
-data "aws_iam_policy_document" "trail_bucket" {
-  count = var.create_trail ? 1 : 0
+data "aws_iam_policy_document" "evidence_bucket" {
+  count = var.create_evidence_archive ? 1 : 0
   statement {
-    sid       = "AclCheck"
-    actions   = ["s3:GetBucketAcl"]
-    resources = [aws_s3_bucket.trail[0].arn]
+    sid       = "TlsOnly"
+    effect    = "Deny"
+    actions   = ["s3:*"]
+    resources = [local.evidence_bucket_arn, "${local.evidence_bucket_arn}/*"]
     principals {
-      type        = "Service"
-      identifiers = ["cloudtrail.amazonaws.com"]
-    }
-  }
-  statement {
-    sid       = "Write"
-    actions   = ["s3:PutObject"]
-    resources = ["${aws_s3_bucket.trail[0].arn}/AWSLogs/${local.account_id}/*"]
-    principals {
-      type        = "Service"
-      identifiers = ["cloudtrail.amazonaws.com"]
+      type        = "*"
+      identifiers = ["*"]
     }
     condition {
-      test     = "StringEquals"
-      variable = "s3:x-amz-acl"
-      values   = ["bucket-owner-full-control"]
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
+  # Chain segments and anchors are create-only: a write without If-None-Match (an overwrite that
+  # would add a newer version over a segment) is refused for everyone. selftest/ is where the live
+  # test (experiments/live-aws/archive-negative.ts) proves this.
+  statement {
+    sid     = "CreateOnly"
+    effect  = "Deny"
+    actions = ["s3:PutObject"]
+    resources = [
+      "${local.evidence_bucket_arn}/chain/*",
+      "${local.evidence_bucket_arn}/anchors/*",
+      "${local.evidence_bucket_arn}/selftest/*",
+    ]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "Null"
+      variable = "s3:if-none-match"
+      values   = ["true"]
+    }
+  }
+  dynamic "statement" {
+    for_each = var.create_trail ? [1] : []
+    content {
+      sid       = "CloudTrailAclCheck"
+      actions   = ["s3:GetBucketAcl"]
+      resources = [local.evidence_bucket_arn]
+      principals {
+        type        = "Service"
+        identifiers = ["cloudtrail.amazonaws.com"]
+      }
+      condition {
+        test     = "StringEquals"
+        variable = "aws:SourceArn"
+        values   = [local.trail_arn]
+      }
+    }
+  }
+  dynamic "statement" {
+    for_each = var.create_trail ? [1] : []
+    content {
+      sid       = "CloudTrailWrite"
+      actions   = ["s3:PutObject"]
+      resources = ["${local.evidence_bucket_arn}/AWSLogs/${local.account_id}/*"]
+      principals {
+        type        = "Service"
+        identifiers = ["cloudtrail.amazonaws.com"]
+      }
+      condition {
+        test     = "StringEquals"
+        variable = "s3:x-amz-acl"
+        values   = ["bucket-owner-full-control"]
+      }
+      condition {
+        test     = "StringEquals"
+        variable = "aws:SourceArn"
+        values   = [local.trail_arn]
+      }
     }
   }
 }
 
-resource "aws_s3_bucket_policy" "trail" {
-  count  = var.create_trail ? 1 : 0
-  bucket = aws_s3_bucket.trail[0].id
-  policy = data.aws_iam_policy_document.trail_bucket[0].json
+resource "aws_s3_bucket_policy" "evidence" {
+  count      = var.create_evidence_archive ? 1 : 0
+  bucket     = aws_s3_bucket.evidence[0].id
+  policy     = data.aws_iam_policy_document.evidence_bucket[0].json
+  depends_on = [aws_s3_bucket_public_access_block.evidence]
 }
 
 resource "aws_cloudtrail" "main" {
-  count                         = var.create_trail ? 1 : 0
-  name                          = "zylorx"
-  s3_bucket_name                = aws_s3_bucket.trail[0].id
+  count                         = var.create_evidence_archive && var.create_trail ? 1 : 0
+  name                          = local.trail_name
+  s3_bucket_name                = aws_s3_bucket.evidence[0].id
   is_multi_region_trail         = true
   include_global_service_events = true
   enable_log_file_validation    = true
-  depends_on                    = [aws_s3_bucket_policy.trail]
+  depends_on                    = [aws_s3_bucket_policy.evidence, aws_s3_bucket_object_lock_configuration.evidence]
 }
 
 output "broker_role_arn" {
@@ -411,4 +552,9 @@ output "state_bucket" {
 output "state_object_arn" {
   description = "Pass to `zylorx issue --state-object` so scoped sessions can use infra/app's state."
   value       = local.state_objects_arn
+}
+
+output "evidence_bucket" {
+  description = "Set as the repo variable EVIDENCE_BUCKET so contract-apply archives evidence here."
+  value       = var.create_evidence_archive ? aws_s3_bucket.evidence[0].id : null
 }

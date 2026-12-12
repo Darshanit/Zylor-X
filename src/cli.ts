@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { createAwsSts, fetchCloudTrailEvents } from "./aws.js";
+import { ANCHOR_PREFIX, archiveHead, pushSegment, verifyArchive } from "./archive.js";
+import { createAwsSts, createS3Archive, fetchCloudTrailEvents } from "./aws.js";
 import { issueCredentials } from "./broker.js";
 import { hashContract, signContract, verifyContract } from "./contract.js";
 import { generateKeyFile, sha256Hex, type KeyFile } from "./crypto.js";
-import { EvidenceLog, readEvidence, verifyEvidence } from "./evidence.js";
+import { EvidenceLog, GENESIS_CHECKPOINT, readEvidence, verifyEvidence, type ChainCheckpoint } from "./evidence.js";
 import { reconcile } from "./reconciler.js";
 import { contractFromPlan, type TfPlan } from "./terraform.js";
 import type { CloudTrailRecord, SignedContract, TrustStore } from "./types.js";
@@ -19,11 +20,18 @@ const USAGE = `zylorx <command> [options]
                   [--repo R] [--commit SHA] [--change-id ID] [--allow-unsupported] --out contract.json
   sign            --in contract.json --key key.json --role requester|approver --out signed.json
   verify          --in signed.json --trust trust.json
-  issue           --in signed.json --trust trust.json [--evidence-log f --evidence-key key.json]
+  issue           --in signed.json --trust trust.json [--evidence-log f --evidence-key key.json [--evidence-head head.json]]
                   [--state-object arn:aws:s3:::bucket/prefix/* ...] [--format json|env|github]
   reconcile       --in signed.json --trust trust.json (--events events.json | --live)
-                  [--evidence-log f --evidence-key key.json] [--out report.json]
-  evidence-verify --log f --key key.json [--head HASH]
+                  [--evidence-log f --evidence-key key.json [--evidence-head head.json]] [--out report.json]
+  evidence-verify (--log f [--evidence-head head.json] | --bucket B) (--key key.json | --trust trust.json) [--head HASH]
+  evidence-head   --bucket B [--region R] --out head.json        where the next archived segment must start
+  evidence-push   --bucket B [--region R] --log f (--key key.json | --trust trust.json) [--out result.json]
+  anchor-push     --bucket B [--region R] --seq N --statement head.txt --bundle head.sigstore.json
+                  store a public-ledger receipt (e.g. a Sigstore/Rekor bundle) for the chain head at seq N
+
+  --evidence-head: continue the chain from an archive checkpoint when the log file is empty (default: genesis).
+  --trust for evidence: verify with every key of role "evidence" in trust.json (survives key rotation).
 
 Exit codes: 0 ok, 1 violations or verification failure, 2 usage or runtime error.`;
 
@@ -43,9 +51,27 @@ function readSigned(path: string): SignedContract {
   return j as SignedContract;
 }
 
-function openEvidence(logPath?: string, keyPath?: string): EvidenceLog | undefined {
+function openEvidence(logPath?: string, keyPath?: string, headPath?: string): EvidenceLog | undefined {
   if (!logPath && !keyPath) return undefined;
-  return new EvidenceLog(need(logPath, "evidence-log"), readJson<KeyFile>(need(keyPath, "evidence-key")));
+  const start = headPath ? readCheckpoint(headPath) : GENESIS_CHECKPOINT;
+  return new EvidenceLog(need(logPath, "evidence-log"), readJson<KeyFile>(need(keyPath, "evidence-key")), start);
+}
+
+function readCheckpoint(path: string): ChainCheckpoint {
+  const c = readJson<Partial<ChainCheckpoint>>(path);
+  if (!Number.isInteger(c.nextSeq) || typeof c.prevHash !== "string" || !/^[0-9a-f]{64}$/.test(c.prevHash)) {
+    throw new UsageError(`${path} is not an evidence checkpoint ({ nextSeq, prevHash })`);
+  }
+  return { nextSeq: c.nextSeq!, prevHash: c.prevHash };
+}
+
+/** Evidence public keys: the one in --key, or every "evidence" key in --trust (by keyId). */
+function evidenceKeys(keyPath?: string, trustPath?: string): string | Map<string, string> {
+  if (keyPath) return readJson<KeyFile>(keyPath).publicKeyPem;
+  const trust = readJson<TrustStore>(need(trustPath, "key or --trust"));
+  const keys = new Map(trust.keys.filter((k) => k.role === "evidence").map((k) => [k.keyId, k.publicKeyPem]));
+  if (keys.size === 0) throw new UsageError(`${trustPath} has no key with role "evidence"`);
+  return keys;
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -79,6 +105,11 @@ async function main(argv: string[]): Promise<number> {
       live: { type: "boolean" },
       "evidence-log": { type: "string" },
       "evidence-key": { type: "string" },
+      "evidence-head": { type: "string" },
+      bucket: { type: "string" },
+      seq: { type: "string" },
+      statement: { type: "string" },
+      bundle: { type: "string" },
       log: { type: "string" },
       head: { type: "string" },
       "state-object": { type: "string", multiple: true },
@@ -150,7 +181,7 @@ async function main(argv: string[]): Promise<number> {
     case "issue": {
       const signed = readSigned(need(v.in, "in"));
       const trust = readJson<TrustStore>(need(v.trust, "trust"));
-      const evidence = openEvidence(v["evidence-log"], v["evidence-key"]);
+      const evidence = openEvidence(v["evidence-log"], v["evidence-key"], v["evidence-head"]);
       const res = await issueCredentials(signed, trust, createAwsSts(signed.contract.target.region), {
         ...(evidence ? { evidence } : {}),
         ...(v["state-object"] ? { stateObjects: v["state-object"] } : {}),
@@ -193,7 +224,7 @@ async function main(argv: string[]): Promise<number> {
         events = Array.isArray(raw) ? raw : raw.Records;
       }
       const report = reconcile(signed, events);
-      const evidence = openEvidence(v["evidence-log"], v["evidence-key"]);
+      const evidence = openEvidence(v["evidence-log"], v["evidence-key"], v["evidence-head"]);
       evidence?.append("reconciliation", signed.contractHash, report);
       if (v.out) writeJson(v.out, report);
       console.log(`${report.verdict.toUpperCase()}: ${report.matched.length} matched, ${report.counts.unattested} unattested, ${report.counts["attempted-denied"]} attempted-denied, ${report.counts.orphaned} orphaned (${report.eventsExamined} events)`);
@@ -202,11 +233,45 @@ async function main(argv: string[]): Promise<number> {
       return report.verdict === "clean" ? 0 : 1;
     }
     case "evidence-verify": {
-      const key = readJson<KeyFile>(need(v.key, "key"));
-      const verdict = verifyEvidence(readEvidence(need(v.log, "log")), key.publicKeyPem, v.head);
-      console.log(verdict.ok ? `intact: ${verdict.count} entries, head ${verdict.head}` : "TAMPERED");
+      const keys = evidenceKeys(v.key, v.trust);
+      if (v.bucket) {
+        const verdict = await verifyArchive(createS3Archive(v.bucket, v.region), keys, v.head);
+        console.log(
+          verdict.ok
+            ? `intact: ${verdict.count} entries in ${verdict.segments} segment(s), head ${verdict.head} (seq ${verdict.lastSeq})`
+            : "TAMPERED",
+        );
+        for (const e of verdict.errors) console.log(` - ${e}`);
+        return verdict.ok ? 0 : 1;
+      }
+      const start = v["evidence-head"] ? readCheckpoint(v["evidence-head"]) : GENESIS_CHECKPOINT;
+      const verdict = verifyEvidence(readEvidence(need(v.log, "log (or --bucket)")), keys, { start, ...(v.head ? { expectedHead: v.head } : {}) });
+      const from = start.nextSeq === 0 ? "" : ` (segment from seq ${start.nextSeq})`;
+      console.log(verdict.ok ? `intact: ${verdict.count} entries${from}, head ${verdict.head}` : "TAMPERED");
       for (const e of verdict.errors) console.log(` - ${e}`);
       return verdict.ok ? 0 : 1;
+    }
+    case "evidence-head": {
+      const head = await archiveHead(createS3Archive(need(v.bucket, "bucket"), v.region));
+      writeJson(need(v.out, "out"), head);
+      console.log(`next segment starts at seq ${head.nextSeq} after ${head.prevHash}`);
+      return 0;
+    }
+    case "evidence-push": {
+      const res = await pushSegment(createS3Archive(need(v.bucket, "bucket"), v.region), readEvidence(need(v.log, "log")), evidenceKeys(v.key, v.trust));
+      if (v.out) writeJson(v.out, { bucket: v.bucket, ...res });
+      console.log(`archived s3://${v.bucket}/${res.key}; chain head ${res.head} (seq ${res.lastSeq})`);
+      return 0;
+    }
+    case "anchor-push": {
+      const seq = Number(need(v.seq, "seq"));
+      if (!Number.isInteger(seq) || seq < 0) throw new UsageError("--seq must be a non-negative integer");
+      const store = createS3Archive(need(v.bucket, "bucket"), v.region);
+      const base = `${ANCHOR_PREFIX}${String(seq).padStart(12, "0")}`;
+      await store.putNew(`${base}.txt`, readFileSync(need(v.statement, "statement"), "utf8"), "text/plain");
+      await store.putNew(`${base}.sigstore.json`, readFileSync(need(v.bundle, "bundle"), "utf8"), "application/json");
+      console.log(`stored s3://${v.bucket}/${base}.txt and .sigstore.json`);
+      return 0;
     }
     default:
       throw new UsageError(`unknown command "${cmd}"`);

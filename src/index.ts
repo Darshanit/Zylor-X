@@ -5,6 +5,7 @@ export * from "./catalog.js";
 export * from "./contract.js";
 export * from "./broker.js";
 export * from "./evidence.js";
+export * from "./archive.js";
 export * from "./reconciler.js";
 export * from "./terraform.js";
 export * from "./aws.js";
