@@ -99,4 +99,11 @@ do not break anything above but would make it sturdier are welcome as normal iss
 | 16 | low | Broker trust checks only the environment; actions pinned by tag | Open: needs a repo-level OIDC subject customization (owner) and SHA pins |
 | 17 | info | "Own session" decided by name suffix only | **Fixed**: must also be the target role |
 
+**Live verification of batches 1 and 2 (2026-12-12, ap-south-1).** `npm run live` passed all four
+tests with the region Deny and the stricter orphaned rule in place (no false findings). Through GitHub
+Actions with the split `apply` / `audit` jobs: a create (run 48973607600) passed the plan-provenance and
+`tfplan` / lock hash checks and reconciled `CLEAN: 8 matched` after the credentials expired; the teardown
+(run 48976179201) reconciled `CLEAN: 6 matched`; the audit job signed each issuance record and archived
+both runs as one chain (4 entries in 2 segments, heads anchored in Rekor).
+
 `docs/REVIEW_NOTES.md` describes an earlier prototype and is kept for history only.
