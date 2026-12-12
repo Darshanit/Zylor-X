@@ -143,8 +143,8 @@ export function buildSessionPolicy(contract: Contract, opts: SessionPolicyOption
   if (state.length > 0) statement.push({ Sid: "TerraformState", Effect: "Allow", Action: STATE_ACTIONS, Resource: state });
   statement.push(
     state.length > 0
-      ? { Sid: "NoObjectReads", Effect: "Deny", Action: ["s3:GetObject*"], NotResource: state }
-      : { Sid: "NoObjectReads", Effect: "Deny", Action: ["s3:GetObject*"], Resource: ["*"] },
+      ? { Sid: "NoObjectReads", Effect: "Deny", Action: ["s3:GetObject*", "s3:GetDataAccess"], NotResource: state }
+      : { Sid: "NoObjectReads", Effect: "Deny", Action: ["s3:GetObject*", "s3:GetDataAccess"], Resource: ["*"] },
   );
   // Only the contract's region (and us-east-1, where global services such as IAM are served and
   // logged). The reconciler reads exactly these two regions, so a call anywhere else would be unseen.

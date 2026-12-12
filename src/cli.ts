@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { ANCHOR_PREFIX, archiveHead, pushSegment, verifyArchive } from "./archive.js";
 import { createAwsSts, createS3Archive, fetchCloudTrailEvents } from "./aws.js";
 import { issueCredentials } from "./broker.js";
-import { hashContract, signContract, verifyContract } from "./contract.js";
+import { validateEffects, hashContract, signContract, verifyContract } from "./contract.js";
 import { generateKeyFile, sha256Hex, type KeyFile } from "./crypto.js";
 import { EvidenceLog, GENESIS_CHECKPOINT, readEvidence, verifyEvidence, type ChainCheckpoint } from "./evidence.js";
 import { reconcile } from "./reconciler.js";
@@ -167,7 +167,13 @@ async function main(argv: string[]): Promise<number> {
       if (result.untagged.length > 0) return 1;
       writeJson(need(v.out, "out"), result.contract);
       console.log(`${result.contract.effects.length} effect(s) written to ${v.out}`);
-      for (const b of result.broad) console.warn(`warning: ${b} has ids unknown until apply; wildcard resource used`);
+      for (const b of result.broad) console.warn(`warning: ${b} has ids or a document unknown until apply; its effect is broader than one exact resource`);
+      const invalid = validateEffects(result.contract.effects);
+      for (const e of invalid) console.error(`invalid: ${e}`);
+      if (invalid.length > 0) {
+        console.error("refusing: the contract would not verify. Make the unknown values known at plan time (or split the change).");
+        return 1;
+      }
       for (const u of result.unsupported) console.error(`unsupported: ${u.address} (${u.type}, ${u.operation}) is not covered by the contract`);
       if (result.unsupported.length > 0 && !v["allow-unsupported"]) {
         console.error("refusing: the apply would do things this contract cannot attest. Re-run with --allow-unsupported to accept that.");

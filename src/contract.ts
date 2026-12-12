@@ -70,8 +70,27 @@ export function validateEffects(effects: EffectSpec[]): string[] {
     if (!lookupAction(e.action)) errors.push(`${where}: action is not in the CloudTrail catalog, so it could not be reconciled`);
     if (!Array.isArray(e.resources) || e.resources.length === 0) errors.push(`${where}: no resources listed`);
     for (const r of e.resources ?? []) {
-      if (r === "*" || r === "arn:*" || /^arn:[^:]*:\*$/.test(r)) errors.push(`${where}: resource "${r}" is over-broad`);
-      else if (!r.startsWith("arn:")) errors.push(`${where}: resource "${r}" is not an ARN pattern`);
+      if (r === "*" || r === "arn:*" || /^arn:[^:]*:\*$/.test(r)) {
+        errors.push(`${where}: resource "${r}" is over-broad`);
+        continue;
+      }
+      if (!r.startsWith("arn:")) {
+        errors.push(`${where}: resource "${r}" is not an ARN pattern`);
+        continue;
+      }
+      const parts = r.split(":");
+      if (parts.length < 6) {
+        errors.push(`${where}: resource "${r}" is not a complete ARN`);
+        continue;
+      }
+      // partition, service, region and account must be literal: a wildcard there reaches other accounts or regions
+      if (parts.slice(1, 5).some((p) => /[*?]/.test(p))) errors.push(`${where}: resource "${r}" has a wildcard in its partition, service, region or account`);
+      // A whole resource type (role/*, security-group/*, arn:aws:s3:::*) is only acceptable for resources
+      // this change creates: either pinned to new resources, or an action that creates them with IDs not known in advance.
+      const resource = parts.slice(5).join(":");
+      if (/^(?:[A-Za-z0-9-]+[/:])?\*$/.test(resource) && !e.newResourcesOnly && !lookupAction(e.action)?.creates) {
+        errors.push(`${where}: resource "${r}" covers a whole resource type; name the resources, or use newResourcesOnly`);
+      }
     }
     if (e.maxCount !== undefined && (!Number.isInteger(e.maxCount) || e.maxCount < 1)) errors.push(`${where}: maxCount must be a positive integer`);
     if (e.documentSha256 !== undefined) {
@@ -81,6 +100,9 @@ export function validateEffects(effects: EffectSpec[]): string[] {
   }
   return errors;
 }
+
+/** Allowed clock difference between the planner and the signer. */
+const CLOCK_SKEW_MS = 5 * 60_000;
 
 export interface VerifyOptions {
   now?: Date;
@@ -122,6 +144,11 @@ export function verifyContract(signed: SignedContract, trust: TrustStore, opts: 
   for (const s of signed.signatures) {
     const key = trust.keys.find((k) => k.keyId === s.keyId && k.role === s.role);
     if (!key) continue; // not a trusted key for that role: it simply does not count
+    const at = Date.parse(s.signedAt);
+    if (Number.isNaN(at) || at < nb - CLOCK_SKEW_MS || at > exp) {
+      errors.push(`signature by ${s.keyId.slice(0, 12)} (${s.role}) is dated outside the contract's validity window`);
+      continue;
+    }
     const ok = verifyPayload(key.publicKeyPem, "contract-signature", sigPayload(signed.contractHash, s.role, s.signedAt), s.signature);
     if (!ok) {
       errors.push(`signature by ${s.keyId.slice(0, 12)} (${s.role}) is invalid`);
@@ -130,6 +157,11 @@ export function verifyContract(signed: SignedContract, trust: TrustStore, opts: 
     (s.role === "approver" ? approverKeyIds : requesterKeyIds).push(s.keyId);
   }
   if (approverKeyIds.length === 0) errors.push("no valid signature from a trusted approver");
+  // Two-party control is opt-in by key: once trust.json lists any requester key, a contract needs a
+  // valid requester signature from a key that did not also approve it.
+  if (trust.keys.some((k) => k.role === "requester") && !requesterKeyIds.some((k) => !approverKeyIds.includes(k))) {
+    errors.push("no valid signature from a trusted requester (trust.json lists requester keys, so one is required)");
+  }
   const overlap = approverKeyIds.filter((k) => requesterKeyIds.includes(k));
   if (overlap.length > 0 && approverKeyIds.every((k) => overlap.includes(k))) {
     errors.push("approver key is the same as the requester key (separation of duties)");

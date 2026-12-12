@@ -64,6 +64,7 @@ export function reconcile(signed: SignedContract, events: CloudTrailRecord[], op
   const viaTarget = (e: CloudTrailRecord) => (e.userIdentity?.arn ?? "").includes(`:assumed-role/${roleName}/`);
   // A session counts as this contract's only if it is the target role AND carries this contract's session name.
   const inOwnSession = (e: CloudTrailRecord) => viaTarget(e) && sessionOf(e) === sessionName;
+  let ownIssues = 0;
   const windowStart = Date.parse(c.notBefore);
   const windowEnd = Date.parse(c.expiresAt) + (opts.slackMs ?? 20 * 60_000);
 
@@ -107,6 +108,14 @@ export function reconcile(signed: SignedContract, events: CloudTrailRecord[], op
     // Who became the target role. The broker assumes it once, with this contract's session name.
     if (isAssumeRole(e)) {
       const req = (e.requestParameters ?? {}) as { roleArn?: string; roleSessionName?: string };
+      if (req.roleArn === c.target.roleArn && req.roleSessionName === sessionName && !e.errorCode) {
+        ownIssues++;
+        // The broker issues one session per contract run; another one means the contract was reused.
+        if (ownIssues > 1) {
+          findings.push(mk("orphaned", "medium", e, [c.target.roleArn], `credentials for this contract were issued again (issue #${ownIssues}) by ${principalOf(e)}`));
+        }
+        continue;
+      }
       if (req.roleArn === c.target.roleArn && req.roleSessionName !== sessionName && inWindow && !e.errorCode) {
         findings.push(
           mk("orphaned", "high", e, [c.target.roleArn], `${principalOf(e)} assumed the target role as "${req.roleSessionName ?? "?"}", not through this contract`),

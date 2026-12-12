@@ -101,6 +101,22 @@ test("orphaned: assuming the target role under any other session name is reporte
   ]);
 });
 
+test("issuing credentials for the same contract twice is reported", () => {
+  const { signed, session } = setup();
+  const assume = (id: string) => ({
+    eventID: id,
+    eventTime: new Date().toISOString(),
+    eventSource: "sts.amazonaws.com",
+    eventName: "AssumeRole",
+    userIdentity: { type: "AssumedRole", arn: `arn:aws:sts::${ACCOUNT}:assumed-role/zylorx-broker/GitHubActions` },
+    requestParameters: { roleArn: signed.contract.target.roleArn, roleSessionName: session },
+  });
+  assert.equal(reconcile(signed, [assume("a")]).findings.length, 0);
+  const r = reconcile(signed, [assume("a"), assume("b")]);
+  assert.deepEqual(r.findings.map((f) => [f.kind, f.severity]), [["orphaned", "medium"]]);
+  assert.match(r.findings[0]!.reason, /issued again/);
+});
+
 test("a session named like this contract's but on another role is not this contract's session", () => {
   const { signed, session } = setup();
   const impostor = ev(create("acme-x"), session);

@@ -304,7 +304,7 @@ data "aws_iam_policy_document" "target_ceiling" {
   statement {
     sid           = "NoObjectReads"
     effect        = "Deny"
-    actions       = ["s3:GetObject*"]
+    actions       = ["s3:GetObject*", "s3:GetDataAccess"] # GetDataAccess vends S3 Access Grants credentials
     not_resources = [local.state_objects_arn]
   }
   # Tagging a resource as part of creating it (the zylorx-change tag on a new security group).
@@ -413,7 +413,7 @@ data "aws_iam_policy_document" "plan_permissions" {
   statement {
     sid           = "NoObjectReads"
     effect        = "Deny"
-    actions       = ["s3:GetObject*"]
+    actions       = ["s3:GetObject*", "s3:GetDataAccess"] # GetDataAccess vends S3 Access Grants credentials
     not_resources = [local.state_objects_arn]
   }
 }
