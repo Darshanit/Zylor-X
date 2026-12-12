@@ -106,4 +106,10 @@ Actions with the split `apply` / `audit` jobs: a create (run 48973607600) passed
 (run 48976179201) reconciled `CLEAN: 6 matched`; the audit job signed each issuance record and archived
 both runs as one chain (4 entries in 2 segments, heads anchored in Rekor).
 
+**Live verification of batch 3 (2026-12-12).** `npm run live` passed all four tests. contract-apply
+create (run 48986259577) reconciled `CLEAN: 8 matched` with the public access block effect pinned to
+its settings (`documentSha256` c71ddb662c30…, matching the real `PutBucketPublicAccessBlock` event);
+the teardown (run 48988981240) reconciled `CLEAN: 6 matched` with the removal pinned (6cc414d30b7c…).
+The 5-minute usable window (PR #39) was merged after these runs and is not yet verified live.
+
 `docs/REVIEW_NOTES.md` describes an earlier prototype and is kept for history only.
