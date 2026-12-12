@@ -142,7 +142,7 @@ jobs:
           echo "seq=$seq" >> "$GITHUB_OUTPUT"; echo "head=$hash" >> "$GITHUB_OUTPUT"
           echo "Evidence chain head: \`$hash\` (seq $seq) in s3://$EVIDENCE_BUCKET/$(jq -r .key evidence.archive.json)" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: sigstore/cosign-installer@v4
+      - uses: sigstore/cosign-installer@v4.1.3 # no floating v4 tag exists; pin the exact release
         if: always() && steps.archive.outcome == 'success' && vars.EVIDENCE_ANCHOR == 'rekor'
 
       - name: Anchor the chain head in the public Rekor log
