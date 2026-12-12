@@ -83,20 +83,20 @@ do not break anything above but would make it sturdier are welcome as normal iss
 |---|---|---|---|
 | 1 | critical | contract-apply unpacked the plan artifact over the workspace (could replace `trust.json`, `dist/`, the contract) and took any run id | **Fixed**: own directory, plan run must be contract-plan / workflow_dispatch / main / success, contract must be committed |
 | 2 | high | `planSha256` covered `plan.json` but not the binary `tfplan` that is applied | **Fixed**: `tfplanSha256` and `lockSha256` in the contract, checked before apply |
-| 3 | high | Code running during `terraform apply` shares the job with the broker's OIDC token and the evidence key; the target role's ceiling allows IAM attach/put on `*` | Open (next batch: split jobs, tighten the ceiling) |
+| 3 | high | Code running during `terraform apply` shares the job with the broker's OIDC token and the evidence key; the target role's ceiling allows IAM attach/put on `*` | **Mitigated**: `apply` and `audit` are separate jobs; audit has its own role, environment and the evidence key, and runs on a fresh runner; broker can only assume the target role; target role cannot change Zylor-X's roles. Residual: code in the apply job can still use the broker within the ceiling; detected as `orphaned` |
 | 4 | high | Another `ec-*` session of the target role was never reported, so a broker bypass with an `ec-` name was invisible | **Fixed**: any other session (and any other AssumeRole of the target role) in the window is `orphaned` |
 | 5 | high | `iam:AttachRolePolicy` accepted any managed policy | **Fixed**: `policyArns` required, enforced with `iam:PolicyARN`, checked by reconcile |
 | 6 | medium | Public access block settings not hashed; Delete matched a Put effect | Open (needs real CloudTrail samples) |
 | 7 | medium | Rule hash dropped source groups given by name / account | **Fixed** |
-| 8 | medium | Reconcile runs once, while credentials still work, and stops waiting early | Open (next batch) |
-| 9 | medium | No region condition; only the contract region and us-east-1 are read | Open (next batch) |
+| 8 | medium | Reconcile runs once, while credentials still work, and stops waiting early | **Fixed**: audit waits until the credentials expired + 5 min and every approved effect is visible (max 20 min more) |
+| 9 | medium | No region condition; only the contract region and us-east-1 are read | **Fixed**: session policy denies other regions |
 | 10 | medium | Junk object in `chain/` crashed archiving | **Fixed**: head walk refuses broken archives; broker may only write 12-digit names. A junk object still blocks archiving (loudly) |
 | 11 | medium/low | Weak over-broad check; broad effects not shown to approver; unknown documents dropped silently | Open |
 | 12 | low | Duplicate JSON keys let a document hash like the approved one | **Fixed**: documents with duplicate keys have no hash (fail closed) |
 | 13 | low | Read-only grants wider than needed (Lambda env vars, userData, bucket listings) | Open |
 | 14 | low | A contract can be issued many times within its window | Open |
 | 15 | low | Requester signature never required | Open |
-| 16 | low | Broker trust checks only the environment; actions pinned by tag | Open (next batch) |
+| 16 | low | Broker trust checks only the environment; actions pinned by tag | Open: needs a repo-level OIDC subject customization (owner) and SHA pins |
 | 17 | info | "Own session" decided by name suffix only | **Fixed**: must also be the target role |
 
 `docs/REVIEW_NOTES.md` describes an earlier prototype and is kept for history only.

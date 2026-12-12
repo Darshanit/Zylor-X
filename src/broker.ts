@@ -146,6 +146,16 @@ export function buildSessionPolicy(contract: Contract, opts: SessionPolicyOption
       ? { Sid: "NoObjectReads", Effect: "Deny", Action: ["s3:GetObject*"], NotResource: state }
       : { Sid: "NoObjectReads", Effect: "Deny", Action: ["s3:GetObject*"], Resource: ["*"] },
   );
+  // Only the contract's region (and us-east-1, where global services such as IAM are served and
+  // logged). The reconciler reads exactly these two regions, so a call anywhere else would be unseen.
+  const regions = [...new Set([contract.target.region, "us-east-1"])].sort();
+  statement.push({
+    Sid: "OnlyContractRegions",
+    Effect: "Deny",
+    Action: ["*"],
+    Resource: ["*"],
+    Condition: { StringNotEquals: { "aws:RequestedRegion": regions.length === 1 ? regions[0]! : regions } },
+  });
   return { Version: "2012-10-17", Statement: statement };
 }
 
@@ -161,6 +171,7 @@ export interface IssueResult {
   roleArn: string;
   issuedAt: string;
   policy: IamPolicy;
+  approvers: string[];
 }
 
 export async function issueCredentials(
@@ -205,5 +216,5 @@ export async function issueCredentials(
     },
     now,
   );
-  return { credentials, sessionName, roleArn: signed.contract.target.roleArn, issuedAt: now.toISOString(), policy };
+  return { credentials, sessionName, roleArn: signed.contract.target.roleArn, issuedAt: now.toISOString(), policy, approvers: verdict.approverKeyIds };
 }

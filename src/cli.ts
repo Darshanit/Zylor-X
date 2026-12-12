@@ -23,11 +23,13 @@ const USAGE = `zylorx <command> [options]
   sign            --in contract.json --key key.json --role requester|approver --out signed.json
   verify          --in signed.json --trust trust.json
   issue           --in signed.json --trust trust.json [--evidence-log f --evidence-key key.json [--evidence-head head.json]]
-                  [--state-object arn:aws:s3:::bucket/prefix/* ...] [--format json|env|github]
+                  [--state-object arn:aws:s3:::bucket/prefix/* ...] [--format json|env|github] [--record issuance.json]
+                  --record: write an unsigned issuance record (no secrets) for a separate job to put into the evidence log
   reconcile       --in signed.json --trust trust.json (--events events.json | --live)
                   [--evidence-log f --evidence-key key.json [--evidence-head head.json]] [--out report.json]
   evidence-verify (--log f [--evidence-head head.json] | --bucket B) (--key key.json | --trust trust.json) [--head HASH]
   evidence-head   --bucket B [--region R] --out head.json        where the next archived segment must start
+  evidence-append --evidence-log f --evidence-key key.json [--evidence-head head.json] --type T --subject HASH --data-file f.json
   evidence-push   --bucket B [--region R] --log f (--key key.json | --trust trust.json) [--out result.json]
   anchor-push     --bucket B [--region R] --seq N --statement head.txt --bundle head.sigstore.json
                   store a public-ledger receipt (e.g. a Sigstore/Rekor bundle) for the chain head at seq N
@@ -116,6 +118,10 @@ async function main(argv: string[]): Promise<number> {
       head: { type: "string" },
       "state-object": { type: "string", multiple: true },
       "change-id": { type: "string" },
+      record: { type: "string" },
+      type: { type: "string" },
+      subject: { type: "string" },
+      "data-file": { type: "string" },
       tfplan: { type: "string" },
       lock: { type: "string" },
     },
@@ -188,10 +194,28 @@ async function main(argv: string[]): Promise<number> {
       const signed = readSigned(need(v.in, "in"));
       const trust = readJson<TrustStore>(need(v.trust, "trust"));
       const evidence = openEvidence(v["evidence-log"], v["evidence-key"], v["evidence-head"]);
-      const res = await issueCredentials(signed, trust, createAwsSts(signed.contract.target.region), {
-        ...(evidence ? { evidence } : {}),
-        ...(v["state-object"] ? { stateObjects: v["state-object"] } : {}),
-      });
+      let res: Awaited<ReturnType<typeof issueCredentials>>;
+      try {
+        res = await issueCredentials(signed, trust, createAwsSts(signed.contract.target.region), {
+          ...(evidence ? { evidence } : {}),
+          ...(v["state-object"] ? { stateObjects: v["state-object"] } : {}),
+        });
+      } catch (err) {
+        if (v.record) writeJson(v.record, { type: "issuance-refused", contractHash: signed.contractHash, error: err instanceof Error ? err.message : String(err) });
+        throw err;
+      }
+      if (v.record) {
+        writeJson(v.record, {
+          type: "credentials-issued",
+          contractHash: signed.contractHash,
+          sessionName: res.sessionName,
+          roleArn: res.roleArn,
+          approvers: res.approvers,
+          issuedAt: res.issuedAt,
+          expiration: res.credentials.expiration.toISOString(),
+          policy: res.policy,
+        });
+      }
       const c = res.credentials;
       const env = {
         AWS_ACCESS_KEY_ID: c.accessKeyId,
@@ -256,6 +280,16 @@ async function main(argv: string[]): Promise<number> {
       console.log(verdict.ok ? `intact: ${verdict.count} entries${from}, head ${verdict.head}` : "TAMPERED");
       for (const e of verdict.errors) console.log(` - ${e}`);
       return verdict.ok ? 0 : 1;
+    }
+    case "evidence-append": {
+      const type = need(v.type, "type");
+      if (!/^[a-z][a-z0-9-]{2,40}$/.test(type)) throw new UsageError("--type must be a short lowercase name like credentials-issued");
+      const subject = need(v.subject, "subject");
+      if (!/^[0-9a-f]{64}$/.test(subject)) throw new UsageError("--subject must be a contract hash (64 hex characters)");
+      const log = openEvidence(need(v["evidence-log"], "evidence-log"), need(v["evidence-key"], "evidence-key"), v["evidence-head"])!;
+      const entry = log.append(type, subject, readJson<unknown>(need(v["data-file"], "data-file")));
+      console.log(`appended ${type} as seq ${entry.seq}`);
+      return 0;
     }
     case "evidence-head": {
       const head = await archiveHead(createS3Archive(need(v.bucket, "bucket"), v.region));
