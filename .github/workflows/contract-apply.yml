@@ -56,18 +56,54 @@ jobs:
         with:
           terraform_version: 1.15.9 # must match contract-plan, or the saved plan is rejected
           terraform_wrapper: false
+      # The artifact goes into its own directory: unpacked over the workspace it could replace
+      # trust.json, dist/ or the contract before they are checked.
       - uses: actions/download-artifact@v7
         with:
           name: tfplan
           run-id: ${{ inputs.plan_run_id }}
           github-token: ${{ github.token }}
+          path: plan-artifact
+
+      - name: Check where the plan came from
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+        run: |
+          # Only a successful, manually started contract-plan run on main of this repo may supply the plan.
+          test -n "$PLAN_RUN_ID" && [[ "$PLAN_RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::plan_run_id must be a number"; exit 1; }
+          got=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PLAN_RUN_ID" \
+            --jq '[.path, .event, .head_branch, .conclusion, .head_repository.full_name, .head_sha] | join(" ")')
+          read -r path event branch conclusion repo sha <<<"$got"
+          echo "plan run $PLAN_RUN_ID: $path, $event, $branch, $conclusion, $repo, $sha"
+          [ "$path" = ".github/workflows/contract-plan.yml" ] && [ "$event" = "workflow_dispatch" ] && [ "$branch" = "main" ] \
+            && [ "$conclusion" = "success" ] && [ "$repo" = "$GITHUB_REPOSITORY" ] \
+            || { echo "::error::run $PLAN_RUN_ID is not a successful contract-plan run on main of this repo"; exit 1; }
+          echo "PLAN_SHA=$sha" >> "$GITHUB_ENV"
 
       - name: Verify the approved contract and that it matches this plan
         run: |
+          # The signed contract must be a file committed to main (merged through a reviewed PR).
+          [[ "$SIGNED" =~ ^contracts/[0-9a-f-]+\.signed\.json$ ]] || { echo "::error::signed_contract must be contracts/<id>.signed.json"; exit 1; }
+          git ls-files --error-unmatch -- "$SIGNED" > /dev/null || { echo "::error::$SIGNED is not committed"; exit 1; }
           node dist/cli.js verify --in "$SIGNED" --trust trust.json
-          want=$(jq -r '.contract.source.planSha256' "$SIGNED")
-          have=$(sha256sum plan.json | cut -d' ' -f1)
-          test "$want" = "$have" || { echo "plan.json does not match the approved contract"; exit 1; }
+          check() { # field file
+            want=$(jq -r ".contract.source.$1 // empty" "$SIGNED")
+            have=$(sha256sum "$2" | cut -d' ' -f1)
+            [ -n "$want" ] || { echo "::error::the contract has no source.$1 (re-plan with the current contract-plan)"; exit 1; }
+            [ "$want" = "$have" ] || { echo "::error::$2 does not match the approved contract ($1)"; exit 1; }
+          }
+          check planSha256 plan-artifact/plan.json
+          check tfplanSha256 plan-artifact/tfplan
+          check lockSha256 plan-artifact/infra/app/.terraform.lock.hcl
+          commit=$(jq -r '.contract.source.commit // empty' "$SIGNED")
+          [ "$commit" = "$PLAN_SHA" ] || { echo "::error::the contract was planned at $commit, but run $PLAN_RUN_ID is $PLAN_SHA"; exit 1; }
+          # Only the verified files leave the artifact directory.
+          cp plan-artifact/tfplan tfplan
+          cp plan-artifact/plan.json plan.json
+          cp plan-artifact/infra/app/.terraform.lock.hcl infra/app/.terraform.lock.hcl
+        env:
+          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
 
       - name: Evidence key
         env:

@@ -111,3 +111,19 @@ test("a segment stored under the wrong key name is flagged", async () => {
   assert.ok(!v.ok);
   assert.match(v.errors.join(), /starts with seq 0/);
 });
+
+test("a junk or out-of-order object in chain/ stops archiving instead of being built on", async () => {
+  const key = generateKeyFile();
+  for (const junk of [
+    [segmentKey(999999999999 % 1e12), "not json\n"],
+    ["chain/zzz", "x\n"],
+    [segmentKey(5), serializeEvidence(run(key, { nextSeq: 5, prevHash: "a".repeat(64) }))],
+  ] as const) {
+    const store = new MemoryStore();
+    await pushSegment(store, run(key, GENESIS_CHECKPOINT), key.publicKeyPem);
+    store.objects.set(junk[0], junk[1]);
+    await assert.rejects(archiveHead(store), /refusing to continue/);
+    await assert.rejects(pushSegment(store, run(key, { nextSeq: 2, prevHash: "b".repeat(64) }), key.publicKeyPem), /refusing to continue/);
+    assert.ok(!(await verifyArchive(store, key.publicKeyPem)).ok);
+  }
+});

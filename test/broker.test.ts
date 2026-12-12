@@ -180,3 +180,14 @@ test("read-only access covers only the contract's services, plus S3 for Terrafor
   assert.ok(reads.length > 0);
   assert.ok(reads.every((a) => a.startsWith("iam:") || a.startsWith("s3:")), reads.join(","));
 });
+
+test("iam:AttachRolePolicy is limited to the listed managed policies, and refused without them", () => {
+  const role = "arn:aws:iam::111122223333:role/app";
+  const ro = "arn:aws:iam::aws:policy/ReadOnlyAccess";
+  const contract = (e: EffectSpec) => newContract({ requester: { id: "ci", kind: "pipeline" }, target: { accountId: "111122223333", region: "us-east-1", roleArn: ROLE_ARN }, intent: "t", effects: [e] });
+  const p = buildSessionPolicy(contract({ action: "iam:AttachRolePolicy", resources: [role], maxCount: 1, policyArns: [ro] }));
+  const st = p.Statement.find((s) => (s.Action as string[]).includes("iam:AttachRolePolicy"))!;
+  assert.deepEqual(st.Condition, { ArnEquals: { "iam:PolicyARN": [ro] } });
+  assert.throws(() => buildSessionPolicy(contract({ action: "iam:AttachRolePolicy", resources: [role], maxCount: 1 })), /policyArns/);
+  assert.throws(() => buildSessionPolicy(contract({ action: "iam:AttachRolePolicy", resources: [role], maxCount: 1, policyArns: ["arn:aws:iam::aws:policy/*"] })), /policyArns/);
+});

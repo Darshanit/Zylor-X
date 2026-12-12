@@ -58,3 +58,34 @@ test("read-only detection", () => {
   assert.ok(isReadOnlyEvent(ev({ eventSource: "x", eventName: "Whatever", readOnly: true }, s)));
   assert.ok(!isReadOnlyEvent(ev({ eventSource: "x", eventName: "DeleteThing" }, s)));
 });
+
+test("a policy document with a duplicated key has no hash (parsers disagree on which value wins)", async () => {
+  const { documentHash, hasDuplicateKeys } = await import("../src/catalog.js");
+  const ok = '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}';
+  const dup = '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}],"Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}';
+  assert.equal(hasDuplicateKeys(ok), false);
+  assert.equal(hasDuplicateKeys(dup), true);
+  assert.equal(hasDuplicateKeys('{"a":{"b":1,"b":2}}'), true);
+  assert.equal(hasDuplicateKeys('{"a":"x\\"y","b":[1,{"c":null}]} '), false);
+  assert.equal(hasDuplicateKeys("{bad"), true);
+  assert.ok(documentHash(ok));
+  assert.ok(documentHash(encodeURIComponent(ok)));
+  assert.equal(documentHash(dup), undefined);
+  assert.equal(documentHash(encodeURIComponent(dup)), undefined);
+});
+
+test("security-group source groups referenced by name or account change the rule hash", async () => {
+  const { lookupEvent, documentHash } = await import("../src/catalog.js");
+  const rule = (groups: unknown[]) => ({
+    eventSource: "ec2.amazonaws.com",
+    eventName: "AuthorizeSecurityGroupIngress",
+    requestParameters: { groupId: "sg-1", ipPermissions: { items: [{ ipProtocol: "tcp", fromPort: 443, toPort: 443, ipRanges: { items: [{ cidrIp: "10.0.0.0/8" }] }, groups: { items: groups } }] } },
+  });
+  const h = (g: unknown[]) => {
+    const e = rule(g) as never;
+    return documentHash(lookupEvent(e)!.document!(e));
+  };
+  const base = h([]);
+  assert.notEqual(h([{ groupName: "attacker-sg" }]), base);
+  assert.notEqual(h([{ groupId: "sg-2", userId: "999999999999" }]), h([{ groupId: "sg-2" }]));
+});

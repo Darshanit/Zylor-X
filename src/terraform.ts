@@ -31,6 +31,8 @@ export interface PlanOptions {
   intent: string;
   ttlMinutes?: number;
   planSha256: string;
+  tfplanSha256?: string;
+  lockSha256?: string;
   repo?: string;
   commit?: string;
   now?: Date;
@@ -67,6 +69,8 @@ interface Mapped {
   doc?: string;
   /** The resource will be created by this same change, so only it (not any existing one) may be touched. */
   newOnly?: boolean;
+  /** iam:AttachRolePolicy: the managed policy being attached. */
+  policyArn?: string;
 }
 
 /** Use the planned value if it is known now, else fall back to a wildcard. */
@@ -169,7 +173,13 @@ const RULES: Record<string, Rule> = {
     create: (c) => withDoc("iam:CreateRole", roleArnOf(c, c.after.name, c.unknown.name), c.after.assume_role_policy, c.unknown.assume_role_policy),
     delete: (c) => one("iam:DeleteRole", roleArnOf(c, c.before.name, false)),
   },
-  aws_iam_role_policy_attachment: { create: (c) => one("iam:AttachRolePolicy", role(c)) },
+  aws_iam_role_policy_attachment: {
+    create: (c) => {
+      const arn = typeof c.after.policy_arn === "string" && !c.unknown.policy_arn ? c.after.policy_arn : undefined;
+      // without a known policy ARN the broker refuses the contract (any policy could be attached)
+      return one("iam:AttachRolePolicy", role(c)).map((m) => ({ ...m, ...(arn ? { policyArn: arn } : { broad: true }) }));
+    },
+  },
   aws_iam_role_policy: {
     create: (c) => withDoc("iam:PutRolePolicy", role(c), c.after.policy, c.unknown.policy),
     update: (c) => withDoc("iam:PutRolePolicy", role(c), c.after.policy, c.unknown.policy),
@@ -192,7 +202,7 @@ const RULES: Record<string, Rule> = {
 
 export function contractFromPlan(plan: TfPlan, opts: PlanOptions): PlanResult {
   // one effect per (action, policy document): two different documents must not share an effect
-  const byAction = new Map<string, { action: string; doc?: string; newOnly?: boolean; resources: Set<string>; count: number }>();
+  const byAction = new Map<string, { action: string; doc?: string; newOnly?: boolean; resources: Set<string>; policyArns: Set<string>; count: number }>();
   const unsupported: PlanResult["unsupported"] = [];
   const broad = new Set<string>();
   const untagged = new Set<string>();
@@ -219,8 +229,9 @@ export function contractFromPlan(plan: TfPlan, opts: PlanOptions): PlanResult {
       }
       for (const m of mapper(ctx)) {
         const key = `${m.action}|${m.doc ?? ""}|${m.newOnly ? "new" : ""}`;
-        const slot = byAction.get(key) ?? { action: m.action, ...(m.doc ? { doc: m.doc } : {}), ...(m.newOnly ? { newOnly: true } : {}), resources: new Set<string>(), count: 0 };
+        const slot = byAction.get(key) ?? { action: m.action, ...(m.doc ? { doc: m.doc } : {}), ...(m.newOnly ? { newOnly: true } : {}), resources: new Set<string>(), policyArns: new Set<string>(), count: 0 };
         slot.resources.add(m.resource);
+        if (m.policyArn) slot.policyArns.add(m.policyArn);
         slot.count++;
         byAction.set(key, slot);
         if (m.broad) broad.add(rc.address);
@@ -236,6 +247,7 @@ export function contractFromPlan(plan: TfPlan, opts: PlanOptions): PlanResult {
       maxCount: v.count,
       ...(v.doc ? { documentSha256: v.doc } : {}),
       ...(v.newOnly ? { newResourcesOnly: true } : {}),
+      ...(v.policyArns.size > 0 ? { policyArns: [...v.policyArns].sort() } : {}),
     }));
 
   const contract = newContract({
@@ -249,6 +261,8 @@ export function contractFromPlan(plan: TfPlan, opts: PlanOptions): PlanResult {
     source: {
       type: "terraform-plan",
       planSha256: opts.planSha256,
+      ...(opts.tfplanSha256 ? { tfplanSha256: opts.tfplanSha256 } : {}),
+      ...(opts.lockSha256 ? { lockSha256: opts.lockSha256 } : {}),
       ...(opts.repo ? { repo: opts.repo } : {}),
       ...(opts.commit ? { commit: opts.commit } : {}),
     },

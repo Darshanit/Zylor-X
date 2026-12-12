@@ -76,7 +76,8 @@ jobs:
           node dist/cli.js plan --plan plan.json --account "$ACCOUNT_ID" --region "$AWS_REGION" \
             --role "$TARGET_ROLE_ARN" --requester "gha:$GITHUB_REPOSITORY" --requester-kind pipeline \
             --intent "$INTENT" --ttl-minutes 240 \
-            --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --change-id "$CHANGE_ID" --out contract.json
+            --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --change-id "$CHANGE_ID" \
+            --tfplan tfplan --lock infra/app/.terraform.lock.hcl --out contract.json
           {
             if [ "${{ inputs.destroy }}" = "true" ]; then echo "### Draft contract: TEARDOWN (expires in 4 hours)"; else echo "### Draft contract (expires in 4 hours)"; fi
             echo "Review it, then sign as approver. Plan run id: \`$GITHUB_RUN_ID\`"

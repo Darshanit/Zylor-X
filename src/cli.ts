@@ -17,7 +17,9 @@ const USAGE = `zylorx <command> [options]
   trust-init      --add role=key.json [--add ...] --out trust.json      roles: requester|approver|broker|evidence
   plan            --plan plan.json --account ID --region R --role ARN --requester NAME
                   --intent TEXT [--requester-kind human|pipeline|agent] [--ttl-minutes N]
-                  [--repo R] [--commit SHA] [--change-id ID] [--allow-unsupported] --out contract.json
+                  [--repo R] [--commit SHA] [--change-id ID] [--allow-unsupported]
+                  [--tfplan tfplan] [--lock .terraform.lock.hcl] --out contract.json
+                  --tfplan/--lock bind the saved binary plan and provider lock file to the contract
   sign            --in contract.json --key key.json --role requester|approver --out signed.json
   verify          --in signed.json --trust trust.json
   issue           --in signed.json --trust trust.json [--evidence-log f --evidence-key key.json [--evidence-head head.json]]
@@ -114,6 +116,8 @@ async function main(argv: string[]): Promise<number> {
       head: { type: "string" },
       "state-object": { type: "string", multiple: true },
       "change-id": { type: "string" },
+      tfplan: { type: "string" },
+      lock: { type: "string" },
     },
   });
 
@@ -144,6 +148,8 @@ async function main(argv: string[]): Promise<number> {
         requester: { id: need(v.requester, "requester"), kind: (v["requester-kind"] as "human" | "pipeline" | "agent") ?? "pipeline" },
         intent: need(v.intent, "intent"),
         planSha256: sha256Hex(planBytes),
+        ...(v.tfplan ? { tfplanSha256: sha256Hex(readFileSync(v.tfplan)) } : {}),
+        ...(v.lock ? { lockSha256: sha256Hex(readFileSync(v.lock)) } : {}),
         ...(v["ttl-minutes"] ? { ttlMinutes: Number(v["ttl-minutes"]) } : {}),
         ...(v.repo ? { repo: v.repo } : {}),
         ...(v.commit ? { commit: v.commit } : {}),

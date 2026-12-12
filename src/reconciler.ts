@@ -7,8 +7,10 @@
  *                     or a resource we could not determine). Fails closed.
  *  - attempted-denied a call made under the contract's session that AWS denied. The session
  *                     policy held, but the actor tried something outside (or broken inside) the contract.
- *  - orphaned         a mutating call by the same target role, inside the contract window, that
- *                     was not made through any contract session at all (a bypass of the broker).
+ *  - orphaned         inside the contract window, the target role was assumed, or used for a
+ *                     mutating call, by any session other than this contract's own. Session names
+ *                     are predictable (ec-<contract hash>), so another "ec-*" session is not trusted
+ *                     as some other contract's: changes to one target role must not overlap in time.
  */
 import { globMatch, isReadOnlyEvent, lookupEvent, documentHash } from "./catalog.js";
 import { hashContract, SESSION_PREFIX, sessionNameFor } from "./contract.js";
@@ -51,6 +53,7 @@ export interface ReconcileOptions {
 const DENIED = /AccessDenied|Unauthorized|Forbidden/i;
 
 const principalOf = (e: CloudTrailRecord) => e.userIdentity?.arn ?? e.userIdentity?.principalId ?? "unknown";
+const isAssumeRole = (e: CloudTrailRecord) => e.eventSource === "sts.amazonaws.com" && e.eventName === "AssumeRole";
 const sessionOf = (e: CloudTrailRecord) => (e.userIdentity?.arn ?? "").split("/").at(-1) ?? "";
 
 export function reconcile(signed: SignedContract, events: CloudTrailRecord[], opts: ReconcileOptions = {}): ReconcileReport {
@@ -58,6 +61,9 @@ export function reconcile(signed: SignedContract, events: CloudTrailRecord[], op
   const c = signed.contract;
   const sessionName = sessionNameFor(signed.contractHash);
   const roleName = c.target.roleArn.split("/").at(-1) ?? "";
+  const viaTarget = (e: CloudTrailRecord) => (e.userIdentity?.arn ?? "").includes(`:assumed-role/${roleName}/`);
+  // A session counts as this contract's only if it is the target role AND carries this contract's session name.
+  const inOwnSession = (e: CloudTrailRecord) => viaTarget(e) && sessionOf(e) === sessionName;
   const windowStart = Date.parse(c.notBefore);
   const windowEnd = Date.parse(c.expiresAt) + (opts.slackMs ?? 20 * 60_000);
 
@@ -71,8 +77,7 @@ export function reconcile(signed: SignedContract, events: CloudTrailRecord[], op
   const created = new Set<string>();
   for (const e of sorted) {
     const spec = lookupEvent(e);
-    const inSession = (e.userIdentity?.arn ?? "").endsWith(`/${sessionName}`) || (e.userIdentity?.principalId ?? "").endsWith(`:${sessionName}`);
-    if (spec?.creates && inSession && !e.errorCode) for (const r of spec.resources(e)) created.add(r);
+    if (spec?.creates && inOwnSession(e) && !e.errorCode) for (const r of spec.resources(e)) created.add(r);
   }
 
   const usage = c.effects.map(() => 0);
@@ -94,9 +99,21 @@ export function reconcile(signed: SignedContract, events: CloudTrailRecord[], op
   for (const e of sorted) {
     const spec = lookupEvent(e);
     const resources = spec ? spec.resources(e) : [];
-    const inSession = (e.userIdentity?.arn ?? "").endsWith(`/${sessionName}`) || (e.userIdentity?.principalId ?? "").endsWith(`:${sessionName}`);
-    const viaRole = (e.userIdentity?.arn ?? "").includes(`assumed-role/${roleName}/`);
+    const inSession = inOwnSession(e);
+    const viaRole = viaTarget(e);
     const t = Date.parse(e.eventTime);
+    const inWindow = t >= windowStart && t <= windowEnd;
+
+    // Who became the target role. The broker assumes it once, with this contract's session name.
+    if (isAssumeRole(e)) {
+      const req = (e.requestParameters ?? {}) as { roleArn?: string; roleSessionName?: string };
+      if (req.roleArn === c.target.roleArn && req.roleSessionName !== sessionName && inWindow && !e.errorCode) {
+        findings.push(
+          mk("orphaned", "high", e, [c.target.roleArn], `${principalOf(e)} assumed the target role as "${req.roleSessionName ?? "?"}", not through this contract`),
+        );
+      }
+      continue;
+    }
 
     if (inSession) {
       const denied = !!e.errorCode && DENIED.test(e.errorCode);
@@ -129,8 +146,14 @@ export function reconcile(signed: SignedContract, events: CloudTrailRecord[], op
         findings.push(mk("unattested", spec.risk, e, resources, `${spec.action} touched ${foreign.join(", ")}, which this contract's session did not create`));
         continue;
       }
+      const attached: unknown = (e.requestParameters as { policyArn?: unknown } | undefined)?.policyArn;
+      const policyOk = ownedOk.filter(({ eff }) => !eff.policyArns || (typeof attached === "string" && eff.policyArns.includes(attached)));
+      if (policyOk.length === 0) {
+        findings.push(mk("unattested", spec.risk, e, resources, `${spec.action} attached ${String(attached)}, which is not an approved policy`));
+        continue;
+      }
       const docHash = spec.document ? documentHash(spec.document(e)) : undefined;
-      const candidates = ownedOk.filter(({ eff }) => eff.documentSha256 === undefined || eff.documentSha256 === docHash);
+      const candidates = policyOk.filter(({ eff }) => eff.documentSha256 === undefined || eff.documentSha256 === docHash);
       if (candidates.length === 0) {
         findings.push(
           mk(
@@ -155,12 +178,12 @@ export function reconcile(signed: SignedContract, events: CloudTrailRecord[], op
       continue;
     }
 
-    // Not in this contract's session: only interesting if it is the target role acting without any contract.
-    if (viaRole && !sessionOf(e).startsWith(SESSION_PREFIX) && !isReadOnlyEvent(e) && t >= windowStart && t <= windowEnd) {
+    // Not this contract's session: any other use of the target role in the window is a bypass of the broker.
+    if (viaRole && !isReadOnlyEvent(e) && inWindow) {
       const failed = e.errorCode ? ` (failed: ${e.errorCode})` : "";
-      findings.push(
-        mk("orphaned", spec?.risk ?? "high", e, resources, `${e.eventName}${failed} by ${sessionOf(e) || "role"} used the target role with no contract session`),
-      );
+      const who = sessionOf(e) || "role";
+      const why = who.startsWith(SESSION_PREFIX) ? "a session not issued for this contract" : "no contract session";
+      findings.push(mk("orphaned", spec?.risk ?? "high", e, resources, `${e.eventName}${failed} by ${who} used the target role with ${why}`));
     }
   }
 

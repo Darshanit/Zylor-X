@@ -110,7 +110,13 @@ node dist/cli.js trust-init --add approver=$HOME/zylorx-keys/approver.key.json -
    ```
    Open the PR and merge it.
 3. **Actions → contract-apply → Run workflow** with `signed_contract` = `contracts/<id>.signed.json`
-   and `plan_run_id` = the plan run id. Approve the deployment when GitHub asks.
+   and `plan_run_id` = the plan run id. Approve the deployment when GitHub asks. Before anything
+   touches AWS, the job checks that the plan run is a successful, manually started `contract-plan`
+   run on `main`, that the signed contract is a committed `contracts/<id>.signed.json`, and that
+   `plan.json`, the binary `tfplan` and the provider lock file all match the hashes in the signed
+   contract (and its commit matches the plan run). The artifact is unpacked into its own directory,
+   so it can never replace `trust.json`, the built CLI or the contract. Contracts planned before
+   this check existed have no `tfplanSha256` and are refused: plan again.
 4. The job applies with the scoped session (the log prints an `assumed-role/ec-target/ec-...` ARN),
    then polls CloudTrail for up to 20 minutes. Expected result: `CLEAN: 8 matched, 0 unattested,
    0 attempted-denied, 0 orphaned`. IAM events are read from us-east-1, where CloudTrail records them. The `evidence` artifact holds `evidence.jsonl` and `reconcile-report.json`. With

@@ -36,14 +36,36 @@ export const ANCHOR_PREFIX = "anchors/";
 export const segmentKey = (firstSeq: number) => `${CHAIN_PREFIX}${String(firstSeq).padStart(12, "0")}.jsonl`;
 const SEGMENT_KEY = /^chain\/(\d{12})\.jsonl$/;
 
-/** The checkpoint the next segment must continue from: after the last archived entry, or genesis. */
+/**
+ * The checkpoint the next segment must continue from: after the last archived entry, or genesis.
+ * Walks every segment and refuses (throws) if they do not join up, so a junk or out-of-order
+ * object in chain/ stops archiving loudly instead of being built on. Signatures are checked by
+ * verifyArchive / pushSegment, which have the keys.
+ */
 export async function archiveHead(store: ArchiveStore): Promise<ChainCheckpoint> {
-  const keys = (await store.list(CHAIN_PREFIX)).filter((k) => SEGMENT_KEY.test(k));
-  const lastKey = keys.at(-1);
-  if (!lastKey) return GENESIS_CHECKPOINT;
-  const last = parseEvidence((await store.get(lastKey)) ?? "").at(-1);
-  if (!last) throw new Error(`archived segment ${lastKey} is empty or unreadable`);
-  return { nextSeq: last.seq + 1, prevHash: last.hash };
+  let head = GENESIS_CHECKPOINT;
+  for (const key of await store.list(CHAIN_PREFIX)) {
+    const m = SEGMENT_KEY.exec(key);
+    if (!m) throw new Error(`unexpected object ${key} in the evidence chain; refusing to continue the archive`);
+    let seg: EvidenceEntry[];
+    try {
+      seg = parseEvidence((await store.get(key)) ?? "");
+    } catch {
+      throw new Error(`archived segment ${key} is not valid JSONL; refusing to continue the archive`);
+    }
+    const first = seg[0];
+    if (!first || Number(m[1]) !== head.nextSeq || first.seq !== head.nextSeq || first.prevHash !== head.prevHash) {
+      throw new Error(`archived segment ${key} does not continue the chain at seq ${head.nextSeq}; refusing to continue the archive`);
+    }
+    for (const [i, e] of seg.entries()) {
+      if (e.seq !== head.nextSeq + i || typeof e.hash !== "string" || !/^[0-9a-f]{64}$/.test(e.hash) || (i > 0 && e.prevHash !== seg[i - 1]!.hash)) {
+        throw new Error(`archived segment ${key} is not a valid chain segment; refusing to continue the archive`);
+      }
+    }
+    const last = seg.at(-1)!;
+    head = { nextSeq: last.seq + 1, prevHash: last.hash };
+  }
+  return head;
 }
 
 export interface PushResult {
@@ -103,7 +125,13 @@ export async function verifyArchive(
       continue;
     }
     segments++;
-    const seg = parseEvidence((await store.get(key)) ?? "");
+    let seg: EvidenceEntry[];
+    try {
+      seg = parseEvidence((await store.get(key)) ?? "");
+    } catch {
+      errors.push(`${key} is not valid JSONL`);
+      continue;
+    }
     if (seg.length === 0) errors.push(`${key} is empty`);
     else if (seg[0]!.seq !== Number(m[1])) errors.push(`${key} starts with seq ${seg[0]!.seq}`);
     entries.push(...seg);

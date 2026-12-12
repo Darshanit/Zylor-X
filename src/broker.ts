@@ -13,7 +13,7 @@ export interface IamStatement {
   Action: string[];
   Resource?: string[];
   NotResource?: string[];
-  Condition?: Record<string, Record<string, string>>;
+  Condition?: Record<string, Record<string, string | string[]>>;
 }
 
 export interface IamPolicy {
@@ -93,6 +93,14 @@ export function buildSessionPolicy(contract: Contract, opts: SessionPolicyOption
     const spec = lookupAction(e.action);
     if (!spec) throw new Error(`unknown action ${e.action}`);
     const supporting = spec.supportingResources ?? [];
+    if (e.action === "iam:AttachRolePolicy") {
+      // Without a policy list the session could attach any managed policy (AdministratorAccess included).
+      if (!e.policyArns?.length || e.policyArns.some((a) => !/^arn:aws:iam::(aws|\d{12}):policy\/[^*?]+$/.test(a))) {
+        throw new Error("iam:AttachRolePolicy effects must list policyArns (exact managed policy ARNs, no wildcards)");
+      }
+      grants.push({ action: e.action, resources: e.resources, condition: { ArnEquals: { "iam:PolicyARN": [...e.policyArns].sort() } } });
+      continue;
+    }
     if (changeId && e.newResourcesOnly && spec.tagScope) {
       const tagKey = spec.tagScope === "request" ? `aws:RequestTag/${CHANGE_TAG}` : `aws:ResourceTag/${CHANGE_TAG}`;
       grants.push({ action: e.action, resources: e.resources, condition: { StringEquals: { [tagKey]: changeId } } });

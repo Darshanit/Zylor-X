@@ -32,6 +32,11 @@ export interface EffectSpec {
    */
   documentSha256?: string;
   /**
+   * For iam:AttachRolePolicy (required there): the managed policy ARNs that may be attached. The
+   * session policy enforces it with the iam:PolicyARN condition and the reconciler checks it.
+   */
+  policyArns?: string[];
+  /**
    * The resources did not exist when the contract was approved (their ids are only known after
    * creation), so `resources` holds a type-wide pattern. Calls under this effect may only touch
    * resources that were created by this contract's own session; anything else is unattested.
@@ -49,7 +54,17 @@ export interface Contract {
   target: { accountId: string; region: string; roleArn: string };
   intent: string;
   effects: EffectSpec[];
-  source?: { type: "terraform-plan"; planSha256: string; repo?: string; commit?: string };
+  source?: {
+    type: "terraform-plan";
+    /** sha256 of plan.json, the readable plan the effects were derived from. */
+    planSha256: string;
+    /** sha256 of the saved binary plan that `terraform apply` will run (it carries its own configuration). */
+    tfplanSha256?: string;
+    /** sha256 of the provider lock file the plan was made with. */
+    lockSha256?: string;
+    repo?: string;
+    commit?: string;
+  };
   /**
    * Identifier of this change, known before planning and written by Terraform as the
    * `zylorx-change` tag on the resources it creates. The broker then limits newResourcesOnly
