@@ -1,0 +1,81 @@
+{
+  "contract": {
+    "schema": "zylorx/v1",
+    "id": "44b3abc8-771c-4c56-86da-111d61210c58",
+    "createdAt": "2026-12-12T12:46:05.755Z",
+    "notBefore": "2026-12-12T12:46:05.755Z",
+    "expiresAt": "2026-12-12T16:46:05.755Z",
+    "requester": {
+      "id": "gha:Darshanit/Zylor-X",
+      "kind": "pipeline"
+    },
+    "target": {
+      "accountId": "667961682170",
+      "region": "ap-south-1",
+      "roleArn": "arn:aws:iam::667961682170:role/ec-target"
+    },
+    "intent": "remove the zylorx demo resources",
+    "effects": [
+      {
+        "action": "ec2:DeleteSecurityGroup",
+        "resources": [
+          "arn:aws:ec2:ap-south-1:667961682170:security-group/sg-01a545a1be971976d"
+        ],
+        "maxCount": 1
+      },
+      {
+        "action": "ec2:RevokeSecurityGroupIngress",
+        "resources": [
+          "arn:aws:ec2:ap-south-1:667961682170:security-group/sg-01a545a1be971976d"
+        ],
+        "maxCount": 1
+      },
+      {
+        "action": "iam:DeleteRole",
+        "resources": [
+          "arn:aws:iam::667961682170:role/zylorx-demo-ap-south-1"
+        ],
+        "maxCount": 1
+      },
+      {
+        "action": "iam:DeleteRolePolicy",
+        "resources": [
+          "arn:aws:iam::667961682170:role/zylorx-demo-ap-south-1"
+        ],
+        "maxCount": 1
+      },
+      {
+        "action": "s3:DeleteBucket",
+        "resources": [
+          "arn:aws:s3:::zylorx-demo-667961682170-ap-south-1"
+        ],
+        "maxCount": 1
+      },
+      {
+        "action": "s3:PutBucketPublicAccessBlock",
+        "resources": [
+          "arn:aws:s3:::zylorx-demo-667961682170-ap-south-1"
+        ],
+        "maxCount": 1
+      }
+    ],
+    "source": {
+      "type": "terraform-plan",
+      "planSha256": "d9ecbaad570e5935b4a31db271bc62d79c27ee95a6eb001e247990d6515eaf02",
+      "tfplanSha256": "c9a52e3877c0941f01a0d9ee885170d16128c747fc8c4a8f344f047f75bf538f",
+      "lockSha256": "f3031e01e6d9a9cd640915d4f73e2e15662ad5e03740811d353baaa2537a00c0",
+      "repo": "Darshanit/Zylor-X",
+      "commit": "6c5c7690b66b1031d0c41416a36e7deb2831e777"
+    },
+    "changeId": "chg-f732a2a99614d583"
+  },
+  "contractHash": "22877bad4f8b3dc8d374673725ae1fd0c5925691de96f3863b8a68d22505b7b2",
+  "signatures": [
+    {
+      "keyId": "11049c5b0321bb44a0f4651bfb243a766d759be0d603a9ac965c51fb03406949",
+      "role": "approver",
+      "signedAt": "2026-12-12T12:47:50.736Z",
+      "signature": "W_SpxMKi9ZdbWzH6BI7-fd3sdQMtoa6kurhJn_w76IT5oZBBto9ImqvevLpZLPF6aPzztXc4H-3gUkQ_K0ypDQ"
+    }
+  ]
+}
