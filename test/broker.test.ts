@@ -171,10 +171,10 @@ test("sessions are denied everything outside the contract's region and us-east-1
   const k = keys();
   const deny = (region: string) => {
     const c = approved(effects, k).contract;
-    return buildSessionPolicy({ ...c, target: { ...c.target, region } }).Statement.find((s) => s.Sid === "OnlyContractRegions");
+    return buildSessionPolicy({ ...c, target: { ...c.target, region } }).Statement.find((s) => s.Sid === "Regions");
   };
   assert.deepEqual(deny("ap-south-1"), {
-    Sid: "OnlyContractRegions",
+    Sid: "Regions",
     Effect: "Deny",
     Action: ["*"],
     Resource: ["*"],
@@ -206,4 +206,21 @@ test("iam:AttachRolePolicy is limited to the listed managed policies, and refuse
   assert.deepEqual(st.Condition, { ArnEquals: { "iam:PolicyARN": [ro] } });
   assert.throws(() => buildSessionPolicy(contract({ action: "iam:AttachRolePolicy", resources: [role], maxCount: 1 })), /policyArns/);
   assert.throws(() => buildSessionPolicy(contract({ action: "iam:AttachRolePolicy", resources: [role], maxCount: 1, policyArns: ["arn:aws:iam::aws:policy/*"] })), /policyArns/);
+});
+
+test("usableSeconds adds a deadline: the session is denied everything after it", async () => {
+  const k = keys();
+  const { sts, calls } = mockSts();
+  const now = new Date("2026-12-12T15:00:00.400Z");
+  const signed = approved(effects, k, new Date(now.getTime() - 60_000));
+  const out = await issueCredentials(signed, k.trust, sts, { now, usableSeconds: 300 });
+  const st = out.policy.Statement.find((s) => s.Sid === "Until");
+  assert.deepEqual(st, { Sid: "Until", Effect: "Deny", Action: ["*"], Resource: ["*"], Condition: { DateGreaterThan: { "aws:CurrentTime": "2026-12-12T15:05:00Z" } } });
+  assert.equal(out.usableUntil, "2026-12-12T15:05:00.000Z");
+  assert.equal(calls[0]!.DurationSeconds, 900); // STS minimum; the deadline cuts it short
+  // without a deadline, usable until the credentials expire
+  const plain = await issueCredentials(signed, k.trust, sts, { now });
+  assert.equal(plain.usableUntil, plain.credentials.expiration.toISOString());
+  assert.ok(!plain.policy.Statement.some((s) => s.Sid === "Until"));
+  for (const bad of [30, 901, 1.5]) await assert.rejects(issueCredentials(signed, k.trust, sts, { now, usableSeconds: bad }), /usableSeconds/);
 });

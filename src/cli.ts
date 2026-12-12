@@ -24,7 +24,9 @@ const USAGE = `zylorx <command> [options]
   verify          --in signed.json --trust trust.json
   issue           --in signed.json --trust trust.json [--evidence-log f --evidence-key key.json [--evidence-head head.json]]
                   [--state-object arn:aws:s3:::bucket/prefix/* ...] [--format json|env|github] [--record issuance.json]
+                  [--usable-minutes N]
                   --record: write an unsigned issuance record (no secrets) for a separate job to put into the evidence log
+                  --usable-minutes: deny everything N minutes after issue (1-15), so the audit can start sooner
   reconcile       --in signed.json --trust trust.json (--events events.json | --live)
                   [--evidence-log f --evidence-key key.json [--evidence-head head.json]] [--out report.json]
   evidence-verify (--log f [--evidence-head head.json] | --bucket B) (--key key.json | --trust trust.json) [--head HASH]
@@ -117,6 +119,7 @@ async function main(argv: string[]): Promise<number> {
       log: { type: "string" },
       head: { type: "string" },
       "state-object": { type: "string", multiple: true },
+      "usable-minutes": { type: "string" },
       "change-id": { type: "string" },
       record: { type: "string" },
       type: { type: "string" },
@@ -205,6 +208,7 @@ async function main(argv: string[]): Promise<number> {
         res = await issueCredentials(signed, trust, createAwsSts(signed.contract.target.region), {
           ...(evidence ? { evidence } : {}),
           ...(v["state-object"] ? { stateObjects: v["state-object"] } : {}),
+          ...(v["usable-minutes"] ? { usableSeconds: Math.round(Number(v["usable-minutes"]) * 60) } : {}),
         });
       } catch (err) {
         if (v.record) writeJson(v.record, { type: "issuance-refused", contractHash: signed.contractHash, error: err instanceof Error ? err.message : String(err) });
@@ -219,6 +223,7 @@ async function main(argv: string[]): Promise<number> {
           approvers: res.approvers,
           issuedAt: res.issuedAt,
           expiration: res.credentials.expiration.toISOString(),
+          usableUntil: res.usableUntil,
           policy: res.policy,
         });
       }
