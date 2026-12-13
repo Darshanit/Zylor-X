@@ -332,6 +332,20 @@ data "aws_iam_policy_document" "target_ceiling" {
       "arn:aws:iam::${local.account_id}:oidc-provider/*",
     ]
   }
+  # Every ec-target session, including one taken without the broker (and so without a session
+  # policy), is limited to the regions the reconciler reads. Otherwise a bypass in another region
+  # would be neither prevented nor reported (found in the 2026-12-13 guided pentest, step C2).
+  statement {
+    sid       = "OnlyAuditedRegions"
+    effect    = "Deny"
+    actions   = ["*"]
+    resources = ["*"]
+    condition {
+      test     = "StringNotEquals"
+      variable = "aws:RequestedRegion"
+      values   = distinct([var.region, "us-east-1"])
+    }
+  }
   # A contract can never touch the evidence archive, whatever its effects say.
   dynamic "statement" {
     for_each = var.create_evidence_archive ? [1] : []

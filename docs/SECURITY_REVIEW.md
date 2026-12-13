@@ -126,4 +126,25 @@ its settings (`documentSha256` c71ddb662c30…, matching the real `PutBucketPubl
 the teardown (run 48988981240) reconciled `CLEAN: 6 matched` with the removal pinned (6cc414d30b7c…).
 The 5-minute usable window (PR #39) was merged after these runs and is not yet verified live.
 
+### 2026-12-13: guided pentest by the maintainer (docs/PENTEST_GUIDE.md)
+
+Not independent (the maintainer built it), but done against real AWS and GitHub:
+
+| Step | Result |
+|---|---|
+| A1 edit a signed contract | Held: "contractHash does not match … (tampered)" |
+| A2 sign with an untrusted key | Held: `sign` refuses a tampered file; a bare re-signed contract fails "no valid signature from a trusted approver" |
+| B1 plan from the wrong workflow | Held: apply stopped at the artifact download, nothing reached AWS |
+| B2 expired contract with its real plan | Held: provenance passed, verify failed "contract has expired" |
+| B3 not a contract file | Held: "signed_contract must be contracts/<id>.signed.json" |
+| C1 going around the broker (`ec-pentest`) | Worked as designed, and reported: `[high] orphaned` AssumeRole, `orphaned` CreateBucket |
+| C2 reuse / other region / after the 5-minute deadline | Held: region and deadline both `AccessDenied` (first live check of the deadline); reported "issued again (issue #2)" |
+| Audit with the 5-minute window | ~10 minutes (first live run), 8 approved effects matched |
+
+**New finding (medium):** the denied call in us-west-2 from C2 was not in the audit, because the
+reconciler reads only the contract region and us-east-1. Harmless for a contract session (its session
+policy denies other regions), but a session taken **around** the broker had no region limit, so a C1-style
+bypass in another region would have been neither prevented nor reported. **Fixed:** the target role's
+own policy now denies any request outside the contract region and us-east-1 (`OnlyAuditedRegions`).
+
 `docs/REVIEW_NOTES.md` describes an earlier prototype and is kept for history only.
