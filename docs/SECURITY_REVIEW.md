@@ -51,6 +51,9 @@ From the README's "Known limits":
 
 If you find that a stated limit is worse than described, that is a finding.
 
+Testing your own setup step by step: [PENTEST_GUIDE.md](PENTEST_GUIDE.md) walks through the attacks
+the automated live tests do not cover, with exact commands and expected results.
+
 ## Where to look
 
 | Area | Files | Questions |
