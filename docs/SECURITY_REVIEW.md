@@ -146,5 +146,10 @@ reconciler reads only the contract region and us-east-1. Harmless for a contract
 policy denies other regions), but a session taken **around** the broker had no region limit, so a C1-style
 bypass in another region would have been neither prevented nor reported. **Fixed:** the target role's
 own policy now denies any request outside the contract region and us-east-1 (`OnlyAuditedRegions`).
+**Verified live (2026-12-13):** after the fix, the same bypass session (`ec-pentest`) creating a bucket in
+us-west-2 got `AccessDenied` ("explicit deny in an identity-based policy"), and a normal teardown through
+contract-apply (run 49121331126) still reconciled `CLEAN: 6 matched, 0 orphaned`. Part D (evidence):
+an archived segment verified intact, a one-character edit was reported `TAMPERED`, and uploading the
+edited file over the archived one was refused even for the admin (bucket policy).
 
 `docs/REVIEW_NOTES.md` describes an earlier prototype and is kept for history only.
