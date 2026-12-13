@@ -3,6 +3,7 @@ import { CloudTrailClient, LookupEventsCommand } from "@aws-sdk/client-cloudtrai
 import { GetObjectCommand, ListObjectsV2Command, NoSuchKey, PutObjectCommand, S3Client, S3ServiceException } from "@aws-sdk/client-s3";
 import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
 import { ObjectExistsError, type ArchiveStore } from "./archive.js";
+import type { TrailStore } from "./trail.js";
 import type { StsLike } from "./broker.js";
 import type { CloudTrailRecord } from "./types.js";
 
@@ -92,6 +93,38 @@ export function createS3Archive(bucket: string, region?: string, opts: { root?: 
         if (status === 412 || status === 409) throw new ObjectExistsError(key);
         throw err;
       }
+    },
+  };
+}
+
+/** A trail's log bucket, read-only. */
+export function createS3TrailStore(bucket: string, region?: string): TrailStore {
+  const client = new S3Client(region ? { region } : {});
+  return {
+    async listPrefixes(prefix) {
+      const out: string[] = [];
+      let token: string | undefined;
+      do {
+        const res = await client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, Delimiter: "/", ContinuationToken: token }));
+        for (const p of res.CommonPrefixes ?? []) if (p.Prefix) out.push(p.Prefix);
+        token = res.IsTruncated ? res.NextContinuationToken : undefined;
+      } while (token);
+      return out;
+    },
+    async list(prefix) {
+      const keys: string[] = [];
+      let token: string | undefined;
+      do {
+        const res = await client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, ContinuationToken: token }));
+        for (const o of res.Contents ?? []) if (o.Key) keys.push(o.Key);
+        token = res.IsTruncated ? res.NextContinuationToken : undefined;
+      } while (token);
+      return keys.sort();
+    },
+    async get(key) {
+      const res = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+      if (!res.Body) throw new Error(`empty object ${key}`);
+      return await res.Body.transformToByteArray();
     },
   };
 }

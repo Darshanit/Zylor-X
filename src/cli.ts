@@ -2,7 +2,8 @@
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { ANCHOR_PREFIX, archiveHead, pushSegment, verifyArchive } from "./archive.js";
-import { createAwsSts, createS3Archive, fetchCloudTrailEvents } from "./aws.js";
+import { createAwsSts, createS3Archive, createS3TrailStore, fetchCloudTrailEvents } from "./aws.js";
+import { readTrailEvents } from "./trail.js";
 import { issueCredentials } from "./broker.js";
 import { validateEffects, hashContract, signContract, verifyContract } from "./contract.js";
 import { generateKeyFile, sha256Hex, type KeyFile } from "./crypto.js";
@@ -27,7 +28,9 @@ const USAGE = `zylorx <command> [options]
                   [--usable-minutes N]
                   --record: write an unsigned issuance record (no secrets) for a separate job to put into the evidence log
                   --usable-minutes: deny everything N minutes after issue (1-15), so the audit can start sooner
-  reconcile       --in signed.json --trust trust.json (--events events.json | --live)
+  reconcile       --in signed.json --trust trust.json (--events events.json | --live | --trail-bucket B)
+                  --live: LookupEvents in the contract region and us-east-1 (last 90 days)
+                  --trail-bucket: the trail's log files in S3, every region, any age (combine with --live)
                   [--evidence-log f --evidence-key key.json [--evidence-head head.json]] [--out report.json]
   evidence-verify (--log f [--evidence-head head.json] | --bucket B) (--key key.json | --trust trust.json) [--head HASH]
   evidence-head   --bucket B [--region R] --out head.json        where the next archived segment must start
@@ -109,6 +112,7 @@ async function main(argv: string[]): Promise<number> {
       format: { type: "string" },
       events: { type: "string" },
       live: { type: "boolean" },
+      "trail-bucket": { type: "string" },
       "evidence-log": { type: "string" },
       "evidence-key": { type: "string" },
       "evidence-head": { type: "string" },
@@ -253,13 +257,29 @@ async function main(argv: string[]): Promise<number> {
         return 1;
       }
       let events: CloudTrailRecord[];
-      if (v.live) {
+      if (v.live || v["trail-bucket"]) {
         const c = signed.contract;
         const end = new Date(Math.min(Date.now(), Date.parse(c.expiresAt) + 20 * 60_000));
-        // Global services (IAM) log to us-east-1 whatever region the call used, so read both.
-        const regions = [...new Set([c.target.region, "us-east-1"])];
         const start = new Date(Date.parse(c.notBefore) - 60_000);
-        events = (await Promise.all(regions.map((region) => fetchCloudTrailEvents({ region, start, end })))).flat();
+        events = [];
+        if (v.live) {
+          // Global services (IAM) log to us-east-1 whatever region the call used, so read both.
+          const regions = [...new Set([c.target.region, "us-east-1"])];
+          events.push(...(await Promise.all(regions.map((region) => fetchCloudTrailEvents({ region, start, end })))).flat());
+        }
+        if (v["trail-bucket"]) {
+          const trail = await readTrailEvents(createS3TrailStore(v["trail-bucket"], v.region ?? c.target.region), {
+            account: c.target.accountId,
+            start,
+            end,
+          });
+          console.log(`trail: ${trail.events.length} events from ${trail.files} file(s) in ${trail.regions.length} region(s)`);
+          if (trail.unreadable.length > 0) {
+            console.error(`trail: ${trail.unreadable.length} log file(s) could not be read: ${trail.unreadable.slice(0, 3).join(", ")}`);
+            return 1;
+          }
+          events.push(...trail.events);
+        }
       } else {
         const raw = readJson<CloudTrailRecord[] | { Records: CloudTrailRecord[] }>(need(v.events, "events (or --live)"));
         events = Array.isArray(raw) ? raw : raw.Records;

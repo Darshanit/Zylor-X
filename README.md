@@ -31,7 +31,8 @@ calling or whether a *plan* is compliant. This checks whether **what actually ha
 | Evidence log | `src/evidence.ts` | Signed, hash-chained JSONL; detects edit, delete, reorder, truncate |
 | Evidence archive | `src/archive.ts` | One chain across runs, kept as create-only segments in an S3 Object Lock bucket |
 | CLI | `src/cli.ts` | `keygen trust-init plan sign verify issue reconcile evidence-verify evidence-head evidence-push anchor-push` |
-| AWS adapters | `src/aws.ts` | STS AssumeRole, CloudTrail LookupEvents |
+| AWS adapters | `src/aws.ts` | STS AssumeRole, CloudTrail LookupEvents, S3 (archive, trail logs) |
+| Trail reader | `src/trail.ts` | Events from the trail's log files in S3: every region, any age |
 | Terraform for the AWS side | `infra/terraform` | Broker role (GitHub OIDC), target role, optional trail |
 | GitHub Actions | `.github/workflows` | CI, plan-and-draft, approved apply-and-reconcile |
 | Live AWS experiment | `experiments/live-aws/run.ts` | Real STS + S3 + CloudTrail, classifies 4 scenarios |
@@ -200,7 +201,7 @@ environment) and Terraform state in S3. Setup and a step-by-step run: [docs/GITH
 - **Global services.** IAM events are recorded in us-east-1; `reconcile --live` reads the contract's region and us-east-1.
 - **Plan generator coverage.** Only the resource/operation pairs in `src/terraform.ts` are mapped. Anything else is listed as `unsupported`, and `plan` refuses to emit a contract unless `--allow-unsupported` is passed. Unknown ids at plan time (new instances, security groups) become type-wide wildcards and are reported as `broad`.
 - **Tamper evidence, made durable.** The evidence chain is signed and hash-linked, and with `EVIDENCE_BUCKET` set, contract-apply archives it as create-only segments in an S3 Object Lock bucket, next to a CloudTrail trail (see [Long-term evidence](docs/GITHUB_ACTIONS_RUN.md#long-term-evidence)). GOVERNANCE retention (the experiment default) still lets an admin delete; only COMPLIANCE mode stops that. Truncation of the newest segments is caught only against an external anchor: the optional Sigstore Rekor record of each head, or a head hash you keep elsewhere.
-- **Archive reconciliation still uses LookupEvents.** The trail keeps raw events past 90 days, but `reconcile --live` still reads LookupEvents; reconciling an old change from the trail's S3 logs is not built yet.
+- **Two event sources.** `reconcile --live` reads LookupEvents in the contract region and us-east-1 (last 90 days); `reconcile --trail-bucket B` reads the trail's log files in S3 from every region the trail wrote, at any age. The audit job uses both. The trail delivers files every few minutes, so an event in another region can reach S3 after the audit has run; re-run `reconcile --trail-bucket` later (it needs no credentials from the change) to check a change again, even months afterwards.
 - **Not independently audited.** The flow has been exercised against one real account (results above), but no one outside the project has reviewed the broker, reconciler, trust policies or workflows for ways around them.
 
 ## Security review
