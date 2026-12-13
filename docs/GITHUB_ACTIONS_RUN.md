@@ -185,7 +185,10 @@ account can be torn down; for real evidence use
 `-var evidence_retention_mode=COMPLIANCE -var evidence_retention_days=2555 -var evidence_force_destroy=false`
 (7 years; this cannot be undone or shortened, and the bucket cannot be deleted until it ends).
 
-**Re-check a change later** (every region, any age, from the trail's log files):
+**Re-check a change later** (every region, any age, from the trail's log files). The trail only has
+events from after it started recording (a few minutes after `terraform apply` creates it) and delivers
+files every few minutes; until a change's events are in S3, `reconcile` says `NO ACTIVITY FOUND`
+rather than `CLEAN`:
 
 ```bash
 node dist/cli.js reconcile --in contracts/<id>.signed.json --trust trust.json \
