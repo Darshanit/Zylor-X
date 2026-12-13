@@ -202,3 +202,11 @@ environment) and Terraform state in S3. Setup and a step-by-step run: [docs/GITH
 - **Tamper evidence, made durable.** The evidence chain is signed and hash-linked, and with `EVIDENCE_BUCKET` set, contract-apply archives it as create-only segments in an S3 Object Lock bucket, next to a CloudTrail trail (see [Long-term evidence](docs/GITHUB_ACTIONS_RUN.md#long-term-evidence)). GOVERNANCE retention (the experiment default) still lets an admin delete; only COMPLIANCE mode stops that. Truncation of the newest segments is caught only against an external anchor: the optional Sigstore Rekor record of each head, or a head hash you keep elsewhere.
 - **Archive reconciliation still uses LookupEvents.** The trail keeps raw events past 90 days, but `reconcile --live` still reads LookupEvents; reconciling an old change from the trail's S3 logs is not built yet.
 - **Not independently audited.** The flow has been exercised against one real account (results above), but no one outside the project has reviewed the broker, reconciler, trust policies or workflows for ways around them.
+
+## Security review
+
+Want to try to break it? [docs/SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md) explains what counts as a
+break and offers three ways to help, from a one-hour read to a live attack on your own AWS account.
+Report privately via **Security → Report a vulnerability**.
+
+Thanks to everyone who has reviewed it so far (credited as findings are confirmed).
