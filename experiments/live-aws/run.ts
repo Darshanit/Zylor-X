@@ -87,6 +87,8 @@ async function main() {
   });
   const signed = signContract(signContract(contract, requester, "requester"), approver, "approver");
   writeFileSync(join(dir, "signed-contract.json"), JSON.stringify(signed, null, 2));
+  // public keys only: lets you re-check this run later, e.g. reconcile --trail-bucket
+  writeFileSync(join(dir, "trust.json"), JSON.stringify(trust, null, 2));
 
   console.log("issuing scoped credentials via STS...");
   const issued = await issueCredentials(signed, trust, createAwsSts(region), { evidence: log });
