@@ -219,7 +219,10 @@ jobs:
       - name: Reconcile CloudTrail against the contract
         if: env.RECORD_TYPE == 'credentials-issued'
         run: |
-          node dist/cli.js reconcile --in "$SIGNED" --trust trust.json --live \
+          # LookupEvents (contract region + us-east-1) plus, if the evidence bucket holds the trail,
+          # the trail's log files from every region.
+          trail=(); [ -n "$EVIDENCE_BUCKET" ] && trail=(--trail-bucket "$EVIDENCE_BUCKET")
+          node dist/cli.js reconcile --in "$SIGNED" --trust trust.json --live "${trail[@]}" \
             --evidence-log evidence.jsonl --evidence-key evidence.key.json --out reconcile-report.json
 
       - name: Verify evidence chain

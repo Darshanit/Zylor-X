@@ -185,6 +185,13 @@ account can be torn down; for real evidence use
 `-var evidence_retention_mode=COMPLIANCE -var evidence_retention_days=2555 -var evidence_force_destroy=false`
 (7 years; this cannot be undone or shortened, and the bucket cannot be deleted until it ends).
 
+**Re-check a change later** (every region, any age, from the trail's log files):
+
+```bash
+node dist/cli.js reconcile --in contracts/<id>.signed.json --trust trust.json \
+  --trail-bucket zylorx-evidence-667961682170-ap-south-1
+```
+
 **Check it from the laptop** (as `darshan-admin`):
 
 ```bash

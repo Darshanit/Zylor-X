@@ -250,6 +250,28 @@ data "aws_iam_policy_document" "auditor_permissions" {
       ]
     }
   }
+  # The trail's log files (every region, any age), read-only, for `reconcile --trail-bucket`.
+  dynamic "statement" {
+    for_each = var.create_evidence_archive && var.create_trail ? [1] : []
+    content {
+      sid       = "TrailList"
+      actions   = ["s3:ListBucket"]
+      resources = [local.evidence_bucket_arn]
+      condition {
+        test     = "StringLike"
+        variable = "s3:prefix"
+        values   = ["AWSLogs/${local.account_id}/CloudTrail/*"]
+      }
+    }
+  }
+  dynamic "statement" {
+    for_each = var.create_evidence_archive && var.create_trail ? [1] : []
+    content {
+      sid       = "TrailRead"
+      actions   = ["s3:GetObject"]
+      resources = ["${local.evidence_bucket_arn}/AWSLogs/${local.account_id}/CloudTrail/*"]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "auditor" {
