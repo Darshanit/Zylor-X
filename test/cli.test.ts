@@ -29,3 +29,23 @@ test("evidence-append signs a record into the chain, continuing from a checkpoin
   assert.throws(() => cli("evidence-append", "--evidence-log", log, "--evidence-key", join(dir, "ev.key.json"), "--type", "Bad Type!", "--subject", subject, "--data-file", join(dir, "rec.json")));
   assert.throws(() => cli("evidence-append", "--evidence-log", log, "--evidence-key", join(dir, "ev.key.json"), "--type", "x-y", "--subject", "nothex", "--data-file", join(dir, "rec.json")));
 });
+
+test("reconcile over events that show none of the approved effects is not reported as clean", async () => {
+  const { approved, keys } = await import("./helpers.js");
+  const dir = mkdtempSync(join(tmpdir(), "zx-cli-"));
+  const k = keys();
+  const signed = approved([{ action: "s3:CreateBucket", resources: ["arn:aws:s3:::acme-x"], maxCount: 1 }], k);
+  writeFileSync(join(dir, "c.json"), JSON.stringify(signed));
+  writeFileSync(join(dir, "t.json"), JSON.stringify(k.trust));
+  writeFileSync(join(dir, "e.json"), "[]");
+  let code = 0;
+  let out = "";
+  try {
+    cli("reconcile", "--in", join(dir, "c.json"), "--trust", join(dir, "t.json"), "--events", join(dir, "e.json"));
+  } catch (e) {
+    code = (e as { status: number }).status;
+    out = String((e as { stdout: string }).stdout);
+  }
+  assert.equal(code, 2);
+  assert.match(out, /NO ACTIVITY FOUND/);
+});
