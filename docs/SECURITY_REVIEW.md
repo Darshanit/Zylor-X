@@ -2,7 +2,18 @@
 
 Zylor-X is meant to guarantee one thing: **a production cloud change can only do what a human approved,
 and anything else is either blocked by AWS or reported.** This brief is for someone willing to try to
-break that. Everything runs in a disposable AWS account; you never need access to ours.
+break that. You never need access to our AWS account.
+
+## Three ways to help (pick any)
+
+| Time | What you need | What to do |
+|---|---|---|
+| ~1 hour | A browser | Read the flow in the README, then the files in "Where to look" for one area you know (IAM policies, GitHub Actions, or the TypeScript). Tell us anything that looks bypassable. |
+| ~half a day | Node 20+ | Clone, `npm ci && npm test`, and write a failing unit test that shows a bypass: a contract that verifies but is wider than it looks, a CloudTrail event that reconciles as CLEAN but should not, an evidence log that verifies after tampering. |
+| a day or more | A throwaway AWS account, Terraform | Set up your own copy (below) and attack it for real. |
+
+A finding from the one-hour read is just as welcome as a live exploit. Every confirmed finding is
+credited by name (or handle) in the review history below and in the README, unless you prefer not.
 
 ## What a break looks like
 
