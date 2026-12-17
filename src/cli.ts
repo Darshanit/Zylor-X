@@ -288,12 +288,13 @@ async function main(argv: string[]): Promise<number> {
       const evidence = openEvidence(v["evidence-log"], v["evidence-key"], v["evidence-head"]);
       evidence?.append("reconciliation", signed.contractHash, report);
       if (v.out) writeJson(v.out, report);
-      console.log(`${report.verdict.toUpperCase()}: ${report.matched.length} matched, ${report.counts.unattested} unattested, ${report.counts["attempted-denied"]} attempted-denied, ${report.counts.orphaned} orphaned (${report.eventsExamined} events)`);
+      // "Clean" over an empty or wrong event source would be a false all-clear.
+      const noActivity = report.verdict === "clean" && report.matched.length === 0 && signed.contract.effects.length > 0;
+      console.log(`${noActivity ? "NO ACTIVITY FOUND" : report.verdict.toUpperCase()}: ${report.matched.length} matched, ${report.counts.unattested} unattested, ${report.counts["attempted-denied"]} attempted-denied, ${report.counts.orphaned} orphaned (${report.eventsExamined} events)`);
       for (const f of report.findings) console.log(` [${f.severity}] ${f.kind}: ${f.reason}`);
       for (const u of report.unusedEffects) console.log(` note: approved effect #${u.index} (${u.action}) never ran`);
-      // "Clean" over an empty or wrong event source would be a false all-clear.
-      if (report.verdict === "clean" && report.matched.length === 0 && signed.contract.effects.length > 0) {
-        console.log("NO ACTIVITY FOUND: none of the approved effects appear in the events read, so this is not evidence of a clean change (wrong source, logs not delivered yet, or the change never ran)");
+      if (noActivity) {
+        console.log("none of the approved effects appear in the events read, so this is not evidence of a clean change (wrong source, logs not delivered yet, or the change never ran)");
         return 2;
       }
       return report.verdict === "clean" ? 0 : 1;
