@@ -1,5 +1,9 @@
 # Zylor-X
 
+> **Preview (0.x).** Works end to end on real AWS and has had an AI security review and a guided
+> pentest, but **no independent human security review yet**. Try it on a throwaway account; do not
+> rely on it for production changes. [Help review it](docs/SECURITY_REVIEW.md).
+
 Security platform for production cloud changes. Developers, CI/CD pipelines and AI coding agents change
 production with valid credentials, so every single call looks legitimate. Existing tools check *who* is
 calling or whether a *plan* is compliant. This checks whether **what actually happened matches what was approved**.
@@ -53,26 +57,24 @@ The 20 cataloged APIs: `s3:{CreateBucket,DeleteBucket,PutBucketPolicy,PutBucketP
 
 ## Quick start
 
+**[docs/QUICKSTART.md](docs/QUICKSTART.md)**: in about 30 minutes on a throwaway AWS account, approve one
+change, apply it with credentials limited to it, try something it does not cover, and watch AWS block
+it and Zylor-X report it. No GitHub setup needed.
+
 ```bash
-npm ci && npm test            # 44 tests, fully offline
-npm run build
-
-zylorx keygen --out requester.key.json
+npm install -g zylor-x
 zylorx keygen --out approver.key.json
-zylorx keygen --out evidence.key.json
-zylorx trust-init --add requester=requester.key.json --add approver=approver.key.json --out trust.json
-
+zylorx trust-init --add approver=approver.key.json --out trust.json
 terraform show -json tfplan > plan.json
 zylorx plan --plan plan.json --account 111122223333 --region us-east-1 \
-  --role arn:aws:iam::111122223333:role/ec-target --requester ci --intent "add logs bucket" --out contract.json
-zylorx sign --in contract.json --key requester.key.json --role requester --out s1.json
-zylorx sign --in s1.json       --key approver.key.json  --role approver  --out signed.json   # a human, after review
-zylorx issue     --in signed.json --trust trust.json --evidence-log ev.jsonl --evidence-key evidence.key.json --format env
-zylorx reconcile --in signed.json --trust trust.json --live --evidence-log ev.jsonl --evidence-key evidence.key.json
-zylorx evidence-verify --log ev.jsonl --key evidence.key.json
+  --role arn:aws:iam::111122223333:role/ec-target --requester ci --intent "add logs bucket" --tfplan tfplan --out contract.json
+zylorx sign --in contract.json --key approver.key.json --role approver --out signed.json   # a human, after review
+eval "$(zylorx issue --in signed.json --trust trust.json --usable-minutes 5 --format env)" && terraform apply tfplan
+zylorx reconcile --in signed.json --trust trust.json --live
 ```
 
-Exit codes: `0` ok, `1` violations or failed verification, `2` usage/runtime error.
+From source: `npm ci && npm test && npm run build`, then `node dist/cli.js` in place of `zylorx`.
+Exit codes: `0` ok, `1` violations or failed verification, `2` usage/runtime error (also "no activity found").
 
 ## Running the live AWS experiment
 
