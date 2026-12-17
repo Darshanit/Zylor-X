@@ -47,5 +47,6 @@ test("reconcile over events that show none of the approved effects is not report
     out = String((e as { stdout: string }).stdout);
   }
   assert.equal(code, 2);
-  assert.match(out, /NO ACTIVITY FOUND/);
+  assert.match(out, /^NO ACTIVITY FOUND: 0 matched/m);
+  assert.doesNotMatch(out, /CLEAN/);
 });

@@ -100,13 +100,16 @@ do the two approved calls and nothing else, and stop working 5 minutes after the
 
 ## 6. Check what really happened (5-15 min, mostly waiting)
 
+<!-- verified end to end on real AWS (ap-south-1) on 2026-12-17: 2 matched, 1 attempted-denied -->
+
 CloudTrail takes a few minutes to show events. Run this until the approved effects appear:
 
 ```bash
 zylorx reconcile --in signed.json --trust trust.json --live --out report.json
 ```
 
-While CloudTrail has not caught up you see `NO ACTIVITY FOUND` (that is not a clean result). Then:
+While CloudTrail has not caught up you see `NO ACTIVITY FOUND` (not a clean result; try again in a few
+minutes). Then:
 
 ```
 VIOLATIONS: 2 matched, 0 unattested, 1 attempted-denied, 0 orphaned
